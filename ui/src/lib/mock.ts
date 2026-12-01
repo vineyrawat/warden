@@ -104,6 +104,10 @@ export class MockBackend {
   private timer: ReturnType<typeof setInterval> | null = null;
   private nextId = { run: 200, job: 700, finding: 3000, audit: 20000, project: 10, mr: 100 };
   private ciReruns = new Map<string, number>();
+  /** Open MRs into branches a project does not watch (mirrors the poller's report). */
+  private skipped: Record<number, { count: number; branches: string[] }> = {
+    2: { count: 3, branches: ["Pre-Production", "release/2.4"] },
+  };
   readonly opts: Required<MockOptions>;
 
   constructor(opts: MockOptions = {}) {
@@ -520,6 +524,14 @@ export class MockBackend {
     if (!project.local_path) throw new Error("local_path is required");
     if (project.id && this.s.projects.some((p) => p.id === project.id)) {
       this.s.projects = this.s.projects.map((p) => (p.id === project.id ? { ...project } : p));
+      const sk = this.skipped[project.id];
+      if (sk) {
+        const watched = project.target_branches.map(globToRegExp);
+        const left = sk.branches.filter((b) => !watched.some((re) => re.test(b)));
+        if (left.length) this.skipped[project.id] = { count: Math.max(1, Math.round((sk.count * left.length) / sk.branches.length)), branches: left };
+        else delete this.skipped[project.id];
+      }
+      this.emit({ type: "mrs_updated", project_id: project.id });
       return project.id;
     }
     const id = ++this.nextId.project;
@@ -556,6 +568,30 @@ export class MockBackend {
   }
 
   // ---- MRs and runs --------------------------------------------------------------------------
+
+  cmd_list_skipped_mrs() {
+    return Object.entries(this.skipped)
+      .filter(([id]) => this.s.projects.some((p) => p.id === Number(id)))
+      .map(([id, v]) => ({ project_id: Number(id), count: v.count, branches: [...v.branches] }));
+  }
+
+  cmd_apply_mr_status({ runId }: { runId: number }) {
+    const run = this.run(runId);
+    const mr = this.mr(run.mr_id);
+    const cfg = this.cmd_get_project_config({ id: mr.project_id });
+    const fromApp = cfg.posting.mr_status.mode === "off" ? this.s.settings.default_mr_status : cfg.posting.mr_status;
+    if (fromApp.mode === "off") throw new Error("MR status is off for this project; turn it on in Settings first");
+    const serious = this.s.findings.some(
+      (f) => f.run_id === runId && ["posted", "approved", "draft"].includes(f.status) && fromApp.request_changes_on.includes(f.severity),
+    );
+    const status = serious || run.verdict === "request_changes" ? "changes_requested" : "approved";
+    const add = status === "approved" ? "warden::approved" : "warden::changes-requested";
+    mr.labels = mr.labels.filter((l) => !l.startsWith("warden::"));
+    if (fromApp.mode === "labels" || status === "changes_requested") mr.labels.push(add);
+    this.audit(runId, "post", { kind: "mr_status", mode: fromApp.mode, status, outcome: "set", mr_iid: mr.iid });
+    this.emit({ type: "mrs_updated", project_id: mr.project_id });
+    return status;
+  }
 
   cmd_poll_now() {
     for (const p of this.s.projects.filter((p) => p.enabled)) this.emit({ type: "mrs_updated", project_id: p.id });

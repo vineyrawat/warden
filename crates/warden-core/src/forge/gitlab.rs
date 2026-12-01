@@ -199,6 +199,19 @@ impl ForgeProvider for GitlabProvider {
             .collect())
     }
 
+    async fn open_mr_targets(&self, remote_id: &str) -> Result<Vec<String>> {
+        let path = format!(
+            "/projects/{}/merge_requests",
+            encode_project_id(remote_id)
+        );
+        let raw: Vec<GlTargetBranch> = self
+            .get_paginated(&path, &[("state", "opened".to_string())])
+            .await?;
+        Ok(crate::forge::distinct_sorted(
+            raw.into_iter().map(|m| m.target_branch),
+        ))
+    }
+
     fn git_auth_header(&self) -> Option<String> {
         Some(crate::discovery::basic_auth_header("oauth2", &self.token))
     }
@@ -509,6 +522,12 @@ struct GlApprovals {
 struct GlApprover {
     #[serde(default)]
     user: GlAuthor,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct GlTargetBranch {
+    #[serde(default)]
+    target_branch: String,
 }
 
 #[derive(Debug, Default, Deserialize)]

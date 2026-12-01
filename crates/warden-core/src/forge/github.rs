@@ -196,6 +196,21 @@ impl ForgeProvider for GithubProvider {
             .collect())
     }
 
+    async fn open_mr_targets(&self, remote_id: &str) -> Result<Vec<String>> {
+        let (owner, repo) = split_repo(remote_id)?;
+        let route = format!(
+            "/repos/{}/{}/pulls",
+            encode_component(owner),
+            encode_component(repo)
+        );
+        let prs: Vec<GhPull> = self
+            .get_all(&route, &[("state", "open".to_string())])
+            .await?;
+        Ok(crate::forge::distinct_sorted(
+            prs.into_iter().map(|p| p.into_model(0).target_branch),
+        ))
+    }
+
     fn git_auth_header(&self) -> Option<String> {
         Some(crate::discovery::basic_auth_header(
             "x-access-token",

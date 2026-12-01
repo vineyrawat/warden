@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, ExternalLink, RotateCw, Square } from "lucide-react";
+import { ArrowLeft, ExternalLink, RotateCw, ShieldCheck, Square } from "lucide-react";
+import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -27,7 +28,7 @@ import type { PostReport } from "@/bindings/PostReport";
 import type { RunDetail } from "@/bindings/RunDetail";
 import { isRunActive } from "@/lib/format";
 import { useNav } from "@/lib/nav";
-import { useCancelRun, usePostFindings, useProjectConfig, useProjects, useRun, useRunProgress, useSettings, useStartReview, useUsage } from "@/lib/queries";
+import { useApplyMrStatus, useCancelRun, usePostFindings, useProjectConfig, useProjects, useRun, useRunProgress, useSettings, useStartReview, useUsage } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 
 export type { ReviewTab } from "@/components/review/logic";
@@ -52,6 +53,7 @@ function ReviewBody({ detail, focusFindingId, tab }: { detail: RunDetail; focusF
   const cancel = useCancelRun();
   const post = usePostFindings();
   const rerun = useStartReview((id) => navigate({ screen: "review", runId: id }));
+  const applyStatus = useApplyMrStatus();
 
   const rules = useMemo(() => {
     if (!config) return undefined;
@@ -98,6 +100,14 @@ function ReviewBody({ detail, focusFindingId, tab }: { detail: RunDetail; focusF
   const verdict = verdictInfo(run.verdict);
   const ci = ciTabLabel(ci_jobs);
 
+  const statusMode = config?.posting.mr_status.mode ?? "off";
+  const wasPosted = findings.some((f) => f.status === "posted" || f.status === "resolved") || run.status === "posted";
+  const showStatus = !isLocal && !active && wasPosted;
+  const doApplyStatus = () =>
+    applyStatus.mutate(run.id, {
+      onSuccess: (st) => toast.success(`${mrLabel} marked ${st === "approved" ? "approved" : "changes requested"} on ${forgeName}`),
+    });
+
   const disabledReason = postDisabledReason({ isLocal, paused, approved: approved.length, active, forgeName });
   const doPost = () =>
     post.mutate(
@@ -143,6 +153,23 @@ function ReviewBody({ detail, focusFindingId, tab }: { detail: RunDetail; focusF
             <a href={mr.web_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded text-primary hover:underline">
               <ExternalLink className="h-3 w-3" /> Open in {forgeName}
             </a>
+          )}
+          {showStatus && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={doApplyStatus}
+              disabled={applyStatus.isPending || paused}
+              title={
+                paused
+                  ? "Posting is paused"
+                  : statusMode === "off"
+                    ? "MR status is off; turn it on in Settings → Advanced or the project's Guardrails"
+                    : `Approve or request changes on ${mrLabel} from this review`
+              }
+            >
+              <ShieldCheck /> Set MR status
+            </Button>
           )}
           {active ? (
             <Button size="sm" variant="outline-danger" onClick={() => cancel.mutate(run.id)} disabled={cancel.isPending}>

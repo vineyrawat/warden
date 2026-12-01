@@ -1283,6 +1283,13 @@ disables rules, widens ignore_paths, enables auto-posting, adds CI commands or a
                 }
             }
         };
+        let mut base = base;
+        // App-wide default MR status, unless the repo's .warden.yml set its own.
+        if base.posting.mr_status == crate::config::MrStatusConfig::default() {
+            if let Ok(settings) = self.db.get_settings().await {
+                base.posting.mr_status = settings.default_mr_status;
+            }
+        }
         let mut overrides = if project.id > 0 {
             self.db.get_project_overrides(project.id).await?
         } else {
@@ -1424,6 +1431,47 @@ disables rules, widens ignore_paths, enables auto-posting, adds CI commands or a
 
     /// Posts the selected findings of a run (user approval). Guardrail-rejected findings the user
     /// ticked by hand are approved first. Updates the run status afterwards.
+    /// Sets the MR's review status from an already finished run (for runs posted before MR status
+    /// was turned on). Uses the project's MR status config; `Off` is an error.
+    pub async fn apply_mr_status_now(
+        &self,
+        run_id: i64,
+        provider: Arc<dyn ForgeProvider>,
+    ) -> Result<crate::types::MrReviewStatus> {
+        let run = self.db.get_run(run_id).await?;
+        let mr = self.db.get_mr(run.mr_id).await?;
+        let project = self.db.get_project(mr.project_id).await?;
+        if is_local_project(&project) {
+            return Err(WardenError::Other(
+                "local reviews have no merge request".into(),
+            ));
+        }
+        if self.db.get_settings().await?.posting_paused {
+            return Err(WardenError::Other(
+                "posting is paused; resume it to change the MR status".into(),
+            ));
+        }
+        let wt = self.worktree_for(&project, &mr).await?;
+        let cfg = match self
+            .effective_config(&project, Some((&wt, &run.base_sha)), true)
+            .await
+        {
+            Ok((c, _)) => c,
+            Err(_) => self.effective_config(&project, None, true).await?.0,
+        };
+        if cfg.posting.mr_status.mode == crate::config::MrStatusMode::Off {
+            return Err(WardenError::Config(format!(
+                "MR status is off for {}; turn it on in Settings first",
+                project.name
+            )));
+        }
+        let poster = Poster::new(self.events.clone()).with_posting(cfg.posting.clone());
+        poster
+            .apply_mr_status(&self.db, provider.as_ref(), &project, &mr, &run, &cfg.posting)
+            .await
+            .ok_or_else(|| WardenError::Other("could not read the run's findings".into()))
+    }
+
     pub async fn post_findings(
         &self,
         run_id: i64,

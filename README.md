@@ -34,12 +34,18 @@ your guardrails.
   review instructions, and copy your rules as a `.warden.yml` block to commit for the team.
 - **MR status after posting (optional):** mark the merge request once notes are posted, either
   with `warden::approved` / `warden::changes-requested` labels or with the forge's own review state
-  (GitHub Approve / Request changes; GitLab approve or withdraw approval). Off by default.
+  (GitHub Approve / Request changes; GitLab approve or withdraw approval). Off by default; turn it
+  on for every project at once in Settings → Advanced, and use **Set MR status** on a review to
+  apply it to an MR that was posted earlier.
 - **Posting modes:** Draft (you approve every note), Assist (confident blockers and majors post on
   their own) or Auto.
 - **Add projects in two clicks:** Warden lists the projects your token can see and finds your existing
   clones by matching git remotes, or keeps its own copy. Paste an MR link to add its project and start
-  a review straight away.
+  a review straight away. New projects watch the default branch, protected branches and every branch
+  an open MR targets; if MRs later go to a branch you don't watch, Settings → Projects says how many
+  were skipped and **Watch them** adds those branches.
+- **Updates in the app:** Warden checks GitHub for a new release on start and installs it with one
+  click (signed; turn it off in Settings → Advanced).
 - **History:** every run, tool call, guardrail decision and post, with weekly numbers.
 - **Command palette** (`⌘K`), a separate Settings window (`⌘,`), menu-bar tray, light and dark mode.
 
@@ -107,6 +113,9 @@ or run:
 xattr -dr com.apple.quarantine /Applications/Warden.app
 ```
 
+From 1.2.0 on, Warden updates itself: when a new release is out it shows **Install and restart**.
+Older versions need one manual download.
+
 ## Set up
 
 1. **Open Warden.** Settings → General shows a checklist: Claude CLI found and logged in, forge
@@ -137,7 +146,8 @@ Settings → Projects → (project) → Guardrails:
   - File glob and severity for each rule. Built-in and `.warden.yml` rules can have their severity
     and file scope changed locally; **Reset** restores them.
 
-**MR status after posting** (Posting tab) is off by default:
+**MR status after posting** (Posting tab) is off by default. Settings → Advanced sets it for every
+project; a project's Posting tab or its `.warden.yml` can still choose differently.
 
 | Setting | GitHub | GitLab |
 |---|---|---|
@@ -223,6 +233,10 @@ pnpm tauri build
 ```
 
 The release build lands in `target/release/bundle/` (`.app` and `.dmg`).
+
+`scripts/release.sh` builds a release signed for the in-app updater (key in `~/.tauri/warden.key`)
+and writes `latest.json`; upload the `.dmg`, the `.app.tar.gz` with its `.sig`, and `latest.json`
+to the GitHub release.
 
 The UI also runs in a normal browser with a mock backend and sample data, which is handy for UI work:
 

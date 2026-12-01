@@ -256,6 +256,11 @@ pub struct AppSettings {
     pub worktree_root: String,
     /// Holds `warden.db` and `logs/`. `~` is expanded by the consumer.
     pub data_dir: String,
+    /// MR status used by every project that does not set its own (in `.warden.yml` or its
+    /// Guardrails overrides).
+    pub default_mr_status: MrStatusConfig,
+    /// Check GitHub releases for a newer Warden on start.
+    pub check_updates: bool,
 }
 
 impl Default for AppSettings {
@@ -270,6 +275,8 @@ impl Default for AppSettings {
             mcp_port: 7811,
             worktree_root: "~/.warden/worktrees".into(),
             data_dir: "~/.warden".into(),
+            default_mr_status: MrStatusConfig::default(),
+            check_updates: true,
         }
     }
 }

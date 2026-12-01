@@ -105,6 +105,8 @@ const settings: AppSettings = {
   mcp_port: 7811,
   worktree_root: "~/.warden/worktrees",
   data_dir: "~/.warden",
+  default_mr_status: { mode: "off", request_changes_on: ["blocker", "major"] },
+  check_updates: true,
 };
 
 describe("limits", () => {

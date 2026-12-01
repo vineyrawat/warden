@@ -129,6 +129,11 @@ async fn settings_default_and_round_trip() {
         mcp_port: 9000,
         worktree_root: "/w".into(),
         data_dir: "/d".into(),
+        default_mr_status: warden_core::config::MrStatusConfig {
+            mode: warden_core::config::MrStatusMode::Review,
+            ..Default::default()
+        },
+        check_updates: false,
     };
     db.save_settings(&s).await.unwrap();
     assert_eq!(db.get_settings().await.unwrap(), s);

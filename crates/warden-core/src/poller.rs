@@ -22,7 +22,7 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 use crate::db::Db;
 use crate::error::Result;
 use crate::forge::{skip_reason, ForgeProvider};
-use crate::types::{MergeRequest, Project};
+use crate::types::{MergeRequest, Project, SkippedMrs};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum MrChangeReason {
@@ -74,6 +74,13 @@ impl MrStore for Db {
     }
 }
 
+/// What one poll found: the changes to act on, plus the open MRs the branch filter left out.
+#[derive(Debug, Clone, Default)]
+pub struct PollReport {
+    pub changes: Vec<MrChange>,
+    pub skipped: SkippedMrs,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Poller;
 
@@ -101,13 +108,31 @@ impl Poller {
         provider: &dyn ForgeProvider,
         project: &Project,
     ) -> Result<Vec<MrChange>> {
+        Ok(self.poll_report(store, provider, project).await?.changes)
+    }
+
+    /// Same as [`Poller::poll_with_store`], also reporting the open MRs whose target branch is not
+    /// watched (so the UI can say so instead of showing an empty project).
+    pub async fn poll_report(
+        &self,
+        store: &dyn MrStore,
+        provider: &dyn ForgeProvider,
+        project: &Project,
+    ) -> Result<PollReport> {
         let filter = BranchFilter::new(&project.target_branches)?;
-        let open: Vec<MergeRequest> = provider
+        let (open, left_out): (Vec<MergeRequest>, Vec<MergeRequest>) = provider
             .list_open_mrs(project)
             .await?
             .into_iter()
-            .filter(|mr| filter.matches(&mr.target_branch))
-            .collect();
+            .partition(|mr| filter.matches(&mr.target_branch));
+        let mut branches: Vec<String> = left_out.iter().map(|m| m.target_branch.clone()).collect();
+        branches.sort();
+        branches.dedup();
+        let skipped = SkippedMrs {
+            project_id: project.id,
+            count: left_out.len() as u32,
+            branches,
+        };
         let stored = store.stored_mrs(project.id).await?;
 
         let stored_by_iid: HashMap<u64, &MergeRequest> =
@@ -162,7 +187,7 @@ impl Poller {
                 }
             }
         }
-        Ok(changes)
+        Ok(PollReport { changes, skipped })
     }
 
     /// Pure helper for callers that only have `iid -> (head_sha, last_reviewed_sha)` pairs.

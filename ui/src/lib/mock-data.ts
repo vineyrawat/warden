@@ -548,6 +548,8 @@ export function createSeed(now: number = Date.now()): Seed {
     mcp_port: 7811,
     worktree_root: "~/.warden/worktrees",
     data_dir: "~/Library/Application Support/Warden",
+    default_mr_status: { mode: "off", request_changes_on: ["blocker", "major"] },
+    check_updates: true,
   };
 
   const projects: Project[] = [

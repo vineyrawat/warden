@@ -64,6 +64,11 @@ pub trait ForgeProvider: Send + Sync {
     async fn protected_branches(&self, _remote_id: &str) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
+    /// Distinct target branches of the project's open MRs, sorted (cheap list call, no details).
+    /// Used to pick the branches a new project watches. Default: none.
+    async fn open_mr_targets(&self, _remote_id: &str) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
     /// `Authorization` header value git can use over HTTPS for this forge (Warden-managed clones
     /// only; scoped to the forge host). Default: none.
     fn git_auth_header(&self) -> Option<String> {
@@ -167,6 +172,18 @@ pub fn is_auth_error(err: &WardenError) -> bool {
 pub const NO_AI_REVIEW_LABEL: &str = "no-ai-review";
 
 /// Reason the pipeline should skip reviewing this MR (recorded as `RunStatus::Skipped`), if any.
+/// Non-empty values, deduplicated and sorted.
+pub fn distinct_sorted(items: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut v: Vec<String> = items
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
 pub fn skip_reason(mr: &MergeRequest) -> Option<&'static str> {
     if mr.draft {
         Some("draft merge request")

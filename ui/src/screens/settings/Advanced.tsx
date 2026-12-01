@@ -1,4 +1,5 @@
-// Advanced pane: data folder, worktree root, posting pause and the MCP endpoint.
+// Advanced pane: posting pause, MR status default, updates, data folder, worktree root and the MCP
+// endpoint.
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -6,7 +7,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Loading } from "@/components/layout";
-import { useSaveSettings, useSetPostingPaused, useSettings, useUsage } from "@/lib/queries";
+import { Segmented } from "@/components/segmented";
+import { MR_STATUS_LABEL } from "@/components/guardrails/logic";
+import type { MrStatusMode } from "@/bindings/MrStatusMode";
+import * as api from "@/lib/api";
+import { errorMessage, useSaveSettings, useSetPostingPaused, useSettings, useUsage } from "@/lib/queries";
+import { announceUpdate, findUpdate } from "@/lib/updater";
 import { CopyButton, Kv, Pane, PaneColumn, PaneNote } from "./shared";
 
 export function AdvancedPane() {
@@ -16,6 +22,7 @@ export function AdvancedPane() {
   const setPaused = useSetPostingPaused();
   const [dataDir, setDataDir] = useState<string | null>(null);
   const [worktree, setWorktree] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
 
   if (!settings)
     return (
@@ -39,6 +46,49 @@ export function AdvancedPane() {
             disabled={setPaused.isPending}
             onCheckedChange={(v) => setPaused.mutate(v, { onSuccess: () => toast.success(v ? "Posting paused everywhere" : "Posting resumed") })}
           />
+        </Kv>
+        <Kv
+          label="MR status after posting"
+          hint="Default for every project. A project's Guardrails → Posting or its .warden.yml can set its own."
+        >
+          <Segmented<MrStatusMode>
+            label="Default MR status"
+            options={(["off", "labels", "review"] as const).map((m) => ({ value: m, label: MR_STATUS_LABEL[m] }))}
+            value={settings.default_mr_status.mode}
+            onChange={(mode) =>
+              save.mutate(
+                { ...settings, default_mr_status: { ...settings.default_mr_status, mode } },
+                { onSuccess: () => toast.success(mode === "off" ? "MR status off by default" : `MR status: ${MR_STATUS_LABEL[mode]} for every project`) },
+              )
+            }
+          />
+        </Kv>
+      </Pane>
+      <Pane title="Updates">
+        <Kv label="Check for updates on start" hint="Asks GitHub for the latest Warden release. Nothing installs without your click." htmlFor="adv-updates">
+          <Switch
+            id="adv-updates"
+            checked={settings.check_updates}
+            disabled={save.isPending}
+            onCheckedChange={(v) => save.mutate({ ...settings, check_updates: v })}
+          />
+        </Kv>
+        <Kv label="Check now">
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={checking || !api.isTauri()}
+            title={api.isTauri() ? undefined : "Only in the desktop app"}
+            onClick={() => {
+              setChecking(true);
+              findUpdate()
+                .then((u) => (u ? announceUpdate(u) : toast.success("Warden is up to date")))
+                .catch((e) => toast.error(`Update check failed: ${errorMessage(e)}`))
+                .finally(() => setChecking(false));
+            }}
+          >
+            {checking ? "Checking…" : "Check for updates"}
+          </Button>
         </Kv>
       </Pane>
       <form

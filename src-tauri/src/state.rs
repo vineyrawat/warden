@@ -71,6 +71,8 @@ pub struct AppState {
     /// Set once the "hourly limit reached" notice was shown; cleared when a review runs again.
     /// Every deferred run retries on a timer, so without this the notice repeats endlessly.
     pub limit_notice_shown: std::sync::atomic::AtomicBool,
+    /// Per project: open MRs the last poll left out because their target branch is not watched.
+    pub skipped: Mutex<HashMap<i64, warden_core::SkippedMrs>>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -254,11 +256,15 @@ impl AppState {
             }
         };
         let res = Poller::new()
-            .poll_project(&self.db, provider.as_ref(), project)
+            .poll_report(&self.db, provider.as_ref(), project)
             .await;
         match res {
-            Ok(changes) => {
+            Ok(report) => {
+                let changes = report.changes;
                 last_error.remove(&project.id);
+                if let Ok(mut m) = self.skipped.lock() {
+                    m.insert(project.id, report.skipped);
+                }
                 match self.pipeline.handle_poll_changes(project, &changes).await {
                     Ok(ids) => ids.into_iter().for_each(|id| self.enqueue(id)),
                     Err(e) => self.notice("error", format!("Poll of {} failed: {e}", project.name)),
@@ -333,6 +339,7 @@ pub async fn init() -> Result<(
         forge_checks: Mutex::new(HashMap::new()),
         files_cache: Mutex::new(HashMap::new()),
         limit_notice_shown: std::sync::atomic::AtomicBool::new(false),
+        skipped: Mutex::new(HashMap::new()),
     });
     Ok((state, queue_rx, poll_rx))
 }

@@ -532,12 +532,17 @@ pub async fn clone_managed(
 }
 
 /// Target branches for a new project: the default branch, then protected branches, deduped.
-pub fn target_branches(default_branch: Option<&str>, protected: &[String]) -> Vec<String> {
+pub fn target_branches(
+    default_branch: Option<&str>,
+    protected: &[String],
+    open_mr_targets: &[String],
+) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for b in default_branch
         .into_iter()
         .map(str::to_string)
         .chain(protected.iter().cloned())
+        .chain(open_mr_targets.iter().cloned())
     {
         let b = b.trim().to_string();
         if !b.is_empty() && !out.contains(&b) {
@@ -723,12 +728,21 @@ mod tests {
     #[test]
     fn target_branches_dedupes() {
         assert_eq!(
-            target_branches(Some("main"), &["main".into(), "release/*".into()]),
+            target_branches(Some("main"), &["main".into(), "release/*".into()], &[]),
             vec!["main", "release/*"]
         );
         assert_eq!(
-            target_branches(None, &[]),
+            target_branches(None, &[], &[]),
             vec!["main", "master", "develop"]
+        );
+        // Branches open MRs target are watched too (they are where work actually lands).
+        assert_eq!(
+            target_branches(
+                Some("Production"),
+                &["main".into(), "Production".into()],
+                &["Pre-Production".into(), "main".into()]
+            ),
+            vec!["Production", "main", "Pre-Production"]
         );
     }
 

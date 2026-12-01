@@ -26,9 +26,11 @@ use warden_core::worktree::expand_tilde;
 use warden_core::RuleTestResult;
 use warden_core::{
     AddProjectItem, AddProjectResult, AppEvent, AuditEvent, CiJob, CiStatus, CiSummary, Discovery,
-    EngineStatus, FindingCounts, FindingStatus, ForgeKind, ForgeStatus, MergeRequest, MrRow,
+    EngineStatus, FindingCounts, FindingStatus, ForgeKind, ForgeStatus, MergeRequest,
+    MrReviewStatus, MrRow,
     OpenMrResult, PendingFinding, PostingMode, Project, RemoteProjectInfo, Result, ReviewRun,
-    RuleStat, RunDetail, RunRow, SimulatedFinding, Stats, ToolStatus, UsageStats, WardenError,
+    RuleStat, RunDetail, RunRow, SimulatedFinding, SkippedMrs, Stats, ToolStatus, UsageStats,
+    WardenError,
 };
 
 use crate::state::{norm_base, ForgeCheck, ForgeHost, Shared};
@@ -269,7 +271,8 @@ pub async fn discover_projects(
 }
 
 /// Adds several projects at once. Items without a local path get a Warden-managed clone; items
-/// without target branches get the default branch plus protected branches from the forge.
+/// without target branches get the default branch, protected branches and the branches open MRs
+/// target.
 #[tauri::command]
 pub async fn add_projects(
     state: St<'_>,
@@ -345,7 +348,15 @@ async fn add_one(
                 .protected_branches(&remote_id)
                 .await
                 .unwrap_or_default();
-            discovery::target_branches(info.and_then(|i| i.default_branch.as_deref()), &protected)
+            let active = provider
+                .open_mr_targets(&remote_id)
+                .await
+                .unwrap_or_default();
+            discovery::target_branches(
+                info.and_then(|i| i.default_branch.as_deref()),
+                &protected,
+                &active,
+            )
         }
     };
     let name = if item.name.trim().is_empty() {
@@ -549,6 +560,9 @@ pub async fn delete_project(state: St<'_>, id: i64) -> Result<()> {
         let _ = wt.remove(&project, mr.iid).await;
     }
     state.db.delete_project(id).await?;
+    if let Ok(mut m) = state.skipped.lock() {
+        m.remove(&id);
+    }
     state.events.emit(AppEvent::MrsUpdated { project_id: id });
     Ok(())
 }
@@ -603,6 +617,18 @@ pub async fn save_project_overrides(state: St<'_>, id: i64, overrides: Value) ->
 // ---------------------------------------------------------------------------------------------
 // MRs and runs
 // ---------------------------------------------------------------------------------------------
+
+/// Projects whose last poll left out open MRs (target branch not watched).
+#[tauri::command]
+pub async fn list_skipped_mrs(state: St<'_>) -> Result<Vec<SkippedMrs>> {
+    let mut out: Vec<SkippedMrs> = state
+        .skipped
+        .lock()
+        .map(|m| m.values().filter(|s| s.count > 0).cloned().collect())
+        .unwrap_or_default();
+    out.sort_by_key(|s| s.project_id);
+    Ok(out)
+}
 
 #[tauri::command]
 pub async fn poll_now(state: St<'_>) -> Result<()> {
@@ -845,6 +871,16 @@ pub async fn post_findings(
     finding_ids: Vec<i64>,
 ) -> Result<PostReport> {
     post_run_findings(&state, run_id, &finding_ids).await
+}
+
+/// Sets the MR's review status (approve / changes requested) from a finished run.
+#[tauri::command]
+pub async fn apply_mr_status(state: St<'_>, run_id: i64) -> Result<MrReviewStatus> {
+    let run = state.db.get_run(run_id).await?;
+    let mr = state.db.get_mr(run.mr_id).await?;
+    let project = state.db.get_project(mr.project_id).await?;
+    let provider = state.require_provider(&project)?;
+    state.pipeline.apply_mr_status_now(run_id, provider).await
 }
 
 /// Shared by `post_findings` and `post_findings_bulk`.

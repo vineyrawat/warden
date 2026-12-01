@@ -25,6 +25,7 @@ pub mod engine;
 pub mod mcp; // engine // engine
 
 pub mod discovery;
+pub mod shell_env;
 pub mod pipeline; // integration
 pub mod stats; // integration
 

@@ -38,6 +38,8 @@ import type { Project } from "@/bindings/Project";
 import type { ReviewRun } from "@/bindings/ReviewRun";
 import type { RunDetail } from "@/bindings/RunDetail";
 import type { ToolStatus } from "@/bindings/ToolStatus";
+import type { SkippedMrs } from "@/bindings/SkippedMrs";
+import type { MrReviewStatus } from "@/bindings/MrReviewStatus";
 import type { UsageStats } from "@/bindings/UsageStats";
 import type { WardenConfig } from "@/bindings/WardenConfig";
 
@@ -145,6 +147,10 @@ export const save_project_overrides = (id: number, overrides: ProjectOverrides) 
 
 // ---- MRs and runs ----------------------------------------------------------------------------
 export const poll_now = () => call<void>("poll_now");
+/** Projects whose last poll left out open MRs because their target branch is not watched. */
+export const list_skipped_mrs = () => call<SkippedMrs[]>("list_skipped_mrs");
+/** Approve / request changes on the run's MR now (uses the project's MR status setting). */
+export const apply_mr_status = (runId: number) => call<MrReviewStatus>("apply_mr_status", { runId });
 export const list_mrs = (projectId: number | null) => call<MrRow[]>("list_mrs", { projectId });
 export const start_review = (mrId: number) => call<number>("start_review", { mrId });
 export const review_local = (repoPath: string, baseRef: string, headRef: string) =>
@@ -215,6 +221,8 @@ export const api = {
   test_rule_on_run,
   save_project_overrides,
   poll_now,
+  list_skipped_mrs,
+  apply_mr_status,
   list_mrs,
   start_review,
   review_local,

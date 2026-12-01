@@ -71,9 +71,10 @@ async fn main() {
             .iter()
             .find(|r| r.remote_id == id)
             .and_then(|r| r.default_branch.clone());
+        let active = gl.open_mr_targets(&id).await.expect("open MR targets");
         println!(
-            "{id}: protected={prot:?} -> target branches {:?}",
-            discovery::target_branches(def.as_deref(), &prot)
+            "{id}: protected={prot:?} open MRs into {active:?} -> target branches {:?}",
+            discovery::target_branches(def.as_deref(), &prot, &active)
         );
     }
 }

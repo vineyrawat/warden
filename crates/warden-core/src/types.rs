@@ -811,3 +811,15 @@ pub enum MrReviewStatus {
     Approved,
     ChangesRequested,
 }
+
+/// Open MRs a poll left out because their target branch is not in the project's
+/// `target_branches` (shown in Settings → Projects with a "Watch" button).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/bindings/")]
+pub struct SkippedMrs {
+    #[ts(type = "number")]
+    pub project_id: i64,
+    pub count: u32,
+    /// Distinct target branches of the skipped MRs, sorted.
+    pub branches: Vec<String>,
+}

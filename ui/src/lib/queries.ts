@@ -123,6 +123,8 @@ export const useUsage = () => useQuery({ queryKey: qk.usage, queryFn: api.get_us
 export const useSettings = () => useQuery({ queryKey: qk.settings, queryFn: api.get_settings });
 export const useForges = () => useQuery({ queryKey: qk.forges, queryFn: api.forge_status, staleTime: 60_000 });
 export const useProjects = () => useQuery({ queryKey: qk.projects, queryFn: api.list_projects });
+/** Open MRs left out by each project's target-branch filter (refreshed with MR events). */
+export const useSkippedMrs = () => useQuery({ queryKey: ["mrs", "skipped"], queryFn: api.list_skipped_mrs });
 export const useProjectConfig = (id: number | null) =>
   useQuery({ queryKey: qk.projectConfig(id ?? -1), queryFn: () => api.get_project_config(id!), enabled: id != null });
 export const useMrs = (projectId: number | null) =>
@@ -249,6 +251,15 @@ export function useStartReview(onStarted?: (runId: number) => void) {
       qc.invalidateQueries({ queryKey: qk.usage });
       onStarted?.(runId);
     },
+    onError,
+  });
+}
+
+export function useApplyMrStatus() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (runId: number) => api.apply_mr_status(runId),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["audit"] }),
     onError,
   });
 }

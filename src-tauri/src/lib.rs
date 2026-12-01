@@ -69,10 +69,15 @@ fn init_logging() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before anything spawns a thread or a tool: Finder/Dock launches get a bare PATH.
+    let path = warden_core::shell_env::fix_path();
     init_logging();
+    tracing::info!("PATH for tools: {}", path.to_string_lossy());
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             let (state, queue_rx, poll_rx) = tauri::async_runtime::block_on(state::init())
                 .map_err(|e| Box::new(std::io::Error::other(e.to_string())))?;
@@ -115,6 +120,8 @@ pub fn run() {
             commands::test_rule_on_run,
             commands::save_project_overrides,
             commands::poll_now,
+            commands::list_skipped_mrs,
+            commands::apply_mr_status,
             commands::list_mrs,
             commands::start_review,
             commands::review_local,

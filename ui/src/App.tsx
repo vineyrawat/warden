@@ -8,6 +8,7 @@ import { CommandPalette } from "@/components/command-palette";
 import * as api from "@/lib/api";
 import { NavContext, normalizeRoute, storeSettingsTarget, type Route, type SettingsRoute } from "@/lib/nav";
 import { useEventBridge, useSetPostingPaused, useUsage } from "@/lib/queries";
+import { useUpdateCheck } from "@/lib/updater";
 import { InboxScreen } from "@/screens/Inbox";
 import { ReviewScreen } from "@/screens/Review";
 import { ApprovalQueueScreen } from "@/screens/ApprovalQueue";
@@ -40,6 +41,7 @@ export default function App() {
   }, []);
   useEventBridge();
   useRefreshOnFocus();
+  useUpdateCheck();
   useShortcuts(navigate);
 
   return (

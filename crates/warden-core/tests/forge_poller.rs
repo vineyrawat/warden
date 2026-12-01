@@ -454,6 +454,31 @@ async fn poll_propagates_forge_errors_without_touching_store() {
 }
 
 #[tokio::test]
+async fn poll_report_lists_mrs_into_unwatched_branches() {
+    let store = FakeStore::with(vec![]);
+    let forge = FakeForge::default();
+    let mut a = remote(1, "a");
+    a.target_branch = "Pre-Production".into();
+    let mut b = remote(2, "b");
+    b.target_branch = "release/2.0".into(); // matches the release/* glob
+    let mut c = remote(3, "c");
+    c.target_branch = "Pre-Production".into();
+    let mut d = remote(4, "d");
+    d.target_branch = "integration".into();
+    forge.set_open(vec![a, b, c, d, remote(5, "e")]);
+    let report = Poller::new()
+        .poll_report(&store, &forge, &project())
+        .await
+        .unwrap();
+    let iids: Vec<u64> = report.changes.iter().map(|c| c.mr.iid).collect();
+    assert_eq!(iids, vec![2, 5]);
+    assert_eq!(report.skipped.project_id, 1);
+    assert_eq!(report.skipped.count, 3);
+    assert_eq!(report.skipped.branches, vec!["Pre-Production", "integration"]);
+    assert!(store.get(1).is_none(), "skipped MRs are not stored");
+}
+
+#[tokio::test]
 async fn poll_rejects_invalid_branch_glob() {
     let store = FakeStore::with(vec![]);
     let forge = FakeForge::default();

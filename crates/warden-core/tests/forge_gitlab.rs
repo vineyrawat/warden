@@ -755,3 +755,23 @@ async fn review_status_approves_once_and_unapproves() {
         .unwrap();
     p.remove_label(&proj, 8, "warden::approved").await.unwrap();
 }
+
+#[tokio::test]
+async fn open_mr_targets_are_distinct_and_sorted() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(format!("{PROJ}/merge_requests")))
+        .and(query_param("state", "opened"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"iid": 3, "target_branch": "Pre-Production"},
+            {"iid": 2, "target_branch": "develop"},
+            {"iid": 1, "target_branch": "Pre-Production"}
+        ])))
+        .mount(&server)
+        .await;
+    let p = provider(&server);
+    assert_eq!(
+        p.open_mr_targets("entries/entries_crm").await.unwrap(),
+        vec!["Pre-Production", "develop"]
+    );
+}
