@@ -36,7 +36,7 @@ import type { SimulatedFinding } from "@/bindings/SimulatedFinding";
 import type { PendingFinding } from "@/bindings/PendingFinding";
 import type { RunRow } from "@/bindings/RunRow";
 
-import { LOG_GITLAB_BUILD, LOG_UNIT_FAIL, createSeed, fakeFingerprint, makeFile, makeHunk, type Seed } from "./mock-data";
+import { LOG_GITLAB_BUILD, LOG_UNIT_FAIL, MR_WORKSPACE_DEFAULTS, createSeed, fakeFingerprint, makeFile, makeHunk, type Seed } from "./mock-data";
 
 type Listener = (e: AppEvent) => void;
 type Sim = Generator<void, void, void>;
@@ -674,6 +674,7 @@ export class MockBackend {
   cmd_review_local({ repoPath, baseRef, headRef }: { repoPath: string; baseRef: string; headRef: string }) {
     if (!repoPath || !baseRef || !headRef) throw new Error("repo path, base ref and head ref are required");
     const mr: MergeRequest = {
+      ...MR_WORKSPACE_DEFAULTS,
       id: ++this.nextId.mr,
       project_id: 0,
       iid: 0,

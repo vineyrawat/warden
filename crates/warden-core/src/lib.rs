@@ -16,7 +16,9 @@ pub mod poster; // poster
 
 pub mod forge; // forge
 pub mod poller;
-pub mod secrets; // forge // forge
+pub mod secrets;
+pub mod stage; // forge
+pub mod sync; // forge // forge // forge
 
 pub mod ci;
 pub mod worktree; // ci // ci
@@ -25,8 +27,8 @@ pub mod engine;
 pub mod mcp; // engine // engine
 
 pub mod discovery;
-pub mod shell_env;
 pub mod pipeline; // integration
+pub mod shell_env;
 pub mod stats; // integration
 
 pub use error::{Result, WardenError};

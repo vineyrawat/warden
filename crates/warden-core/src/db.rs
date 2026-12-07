@@ -23,8 +23,8 @@ use crate::config::AppSettings;
 use crate::error::{Result, WardenError};
 use crate::types::{
     AuditEvent, CiJob, CiStatus, CiSummary, DiffPosition, Finding, FindingCounts, FindingStatus,
-    ForgeKind, MergeRequest, NewFinding, PostingMode, Project, ReviewRun, RunRow, RunStatus,
-    Severity,
+    ForgeEvent, ForgeKind, ForgePipeline, MergeRequest, MrEvent, MrEventKind, MrReviewer, MrStage,
+    NewFinding, PostingMode, Project, ReviewRun, ReviewerState, RunRow, RunStatus, Severity,
 };
 
 const SETTINGS_KEY: &str = "app";
@@ -295,13 +295,34 @@ impl Db {
     ///
     /// `mr.id` is ignored. An existing non-null `last_reviewed_sha` always wins (forge data never
     /// carries it; use [`Db::set_last_reviewed`] to change it); a new row takes the given value.
+    ///
+    /// Writes the fields forge list/detail calls carry. Empty shas, an empty `merge_status` and a
+    /// missing pipeline / conflict flag keep the stored value (a merged-MR list or a GitHub list has
+    /// none of them). Reviewer states, approvals and threads belong to
+    /// [`Db::update_mr_enrichment`]; stage to [`Db::set_stage`].
     pub async fn upsert_mr(&self, mr: &MergeRequest) -> Result<i64> {
         let labels = serde_json::to_string(&mr.labels)?;
+        let assignees = serde_json::to_string(&mr.assignees)?;
+        let reviewers: Vec<&str> = mr.reviewers.iter().map(|r| r.username.as_str()).collect();
+        let reviewers = serde_json::to_string(&reviewers)?;
+        let pipeline = mr
+            .pipeline
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let opt_ts = |v: &Option<String>| {
+            v.as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(normalize_ts)
+        };
         let row = sqlx::query(
             "INSERT INTO merge_requests (project_id, iid, title, description, author, source_branch,
                     target_branch, web_url, draft, labels, head_sha, base_sha, start_sha,
-                    last_reviewed_sha, additions, deletions, state, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    last_reviewed_sha, additions, deletions, state, updated_at,
+                    assignees, reviewers, created_at, merged_at, closed_at, merged_by,
+                    merge_status, has_conflicts, pipeline, notes_count)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(project_id, iid) DO UPDATE SET
                 title = excluded.title,
                 description = excluded.description,
@@ -311,14 +332,26 @@ impl Db {
                 web_url = excluded.web_url,
                 draft = excluded.draft,
                 labels = excluded.labels,
-                head_sha = excluded.head_sha,
-                base_sha = excluded.base_sha,
-                start_sha = excluded.start_sha,
+                head_sha = COALESCE(NULLIF(excluded.head_sha, ''), merge_requests.head_sha),
+                base_sha = COALESCE(NULLIF(excluded.base_sha, ''), merge_requests.base_sha),
+                start_sha = COALESCE(NULLIF(excluded.start_sha, ''), merge_requests.start_sha),
                 last_reviewed_sha = COALESCE(merge_requests.last_reviewed_sha, excluded.last_reviewed_sha),
-                additions = excluded.additions,
-                deletions = excluded.deletions,
+                additions = CASE WHEN excluded.additions + excluded.deletions > 0
+                                 THEN excluded.additions ELSE merge_requests.additions END,
+                deletions = CASE WHEN excluded.additions + excluded.deletions > 0
+                                 THEN excluded.deletions ELSE merge_requests.deletions END,
                 state = excluded.state,
-                updated_at = excluded.updated_at
+                updated_at = excluded.updated_at,
+                assignees = excluded.assignees,
+                reviewers = excluded.reviewers,
+                created_at = COALESCE(NULLIF(excluded.created_at, ''), merge_requests.created_at),
+                merged_at = COALESCE(excluded.merged_at, merge_requests.merged_at),
+                closed_at = COALESCE(excluded.closed_at, merge_requests.closed_at),
+                merged_by = COALESCE(excluded.merged_by, merge_requests.merged_by),
+                merge_status = COALESCE(NULLIF(excluded.merge_status, ''), merge_requests.merge_status),
+                has_conflicts = COALESCE(excluded.has_conflicts, merge_requests.has_conflicts),
+                pipeline = COALESCE(excluded.pipeline, merge_requests.pipeline),
+                notes_count = MAX(excluded.notes_count, 0)
              RETURNING id",
         )
         .bind(mr.project_id)
@@ -339,9 +372,128 @@ impl Db {
         .bind(i64::from(mr.deletions))
         .bind(&mr.state)
         .bind(&mr.updated_at)
+        .bind(assignees)
+        .bind(reviewers)
+        .bind(if mr.created_at.trim().is_empty() { String::new() } else { normalize_ts(&mr.created_at) })
+        .bind(opt_ts(&mr.merged_at))
+        .bind(opt_ts(&mr.closed_at))
+        .bind(mr.merged_by.as_deref().filter(|s| !s.is_empty()))
+        .bind(&mr.merge_status)
+        .bind(mr.has_conflicts)
+        .bind(pipeline)
+        .bind(i64::from(mr.notes_count))
         .fetch_one(&self.pool)
         .await?;
         Ok(row.try_get("id")?)
+    }
+
+    /// Saves what `ForgeProvider::enrich_mr` filled in: reviewer states, approvals, unresolved
+    /// threads, and (for forges whose list lacks them) pipeline, merge status and conflicts.
+    pub async fn update_mr_enrichment(&self, mr: &MergeRequest, synced_at: &str) -> Result<()> {
+        let states: std::collections::BTreeMap<&str, &str> = mr
+            .reviewers
+            .iter()
+            .map(|r| (r.username.as_str(), r.state.as_str()))
+            .collect();
+        let pipeline = mr
+            .pipeline
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let unresolved = mr.unresolved_threads.map(i64::from);
+        sqlx::query(
+            "UPDATE merge_requests SET
+                reviewer_states = ?,
+                approved_by = ?,
+                approvals_required = ?,
+                approvals_left = ?,
+                unresolved_threads = ?,
+                pipeline = COALESCE(?, pipeline),
+                merge_status = COALESCE(NULLIF(?, ''), merge_status),
+                has_conflicts = COALESCE(?, has_conflicts),
+                details_synced_at = ?
+             WHERE id = ?",
+        )
+        .bind(serde_json::to_string(&states)?)
+        .bind(serde_json::to_string(&mr.approved_by)?)
+        .bind(i64::from(mr.approvals_required))
+        .bind(i64::from(mr.approvals_left))
+        .bind(unresolved)
+        .bind(pipeline)
+        .bind(&mr.merge_status)
+        .bind(mr.has_conflicts)
+        .bind(synced_at)
+        .bind(mr.id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn set_stage(&self, mr_id: i64, stage: MrStage, since: Option<&str>) -> Result<()> {
+        sqlx::query("UPDATE merge_requests SET stage = ?, stage_since = ? WHERE id = ?")
+            .bind(stage.as_str())
+            .bind(since)
+            .bind(mr_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Deletes the given MRs unless Warden reviewed them (they have runs). Returns how many went.
+    /// Callers pick the ids (see `sync::sync_project`: merged/closed and older than the history window).
+    pub async fn prune_unreviewed_mrs(&self, ids: &[i64]) -> Result<u64> {
+        let mut n = 0;
+        for id in ids {
+            let res = sqlx::query(
+                "DELETE FROM merge_requests WHERE id = ?
+                   AND NOT EXISTS (SELECT 1 FROM review_runs r WHERE r.mr_id = merge_requests.id)",
+            )
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+            n += res.rows_affected();
+        }
+        Ok(n)
+    }
+
+    // --- MR events ---
+
+    /// Inserts events, skipping ones already stored (same `source` + `key`). Returns how many were new.
+    pub async fn insert_mr_events(
+        &self,
+        mr_id: i64,
+        source: &str,
+        events: &[ForgeEvent],
+    ) -> Result<u64> {
+        let mut n = 0;
+        let mut tx = self.pool.begin().await?;
+        for e in events {
+            let res = sqlx::query(
+                "INSERT OR IGNORE INTO mr_events (mr_id, kind, actor, at, detail, source, key)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(mr_id)
+            .bind(e.kind.as_str())
+            .bind(&e.actor)
+            .bind(normalize_ts(&e.at))
+            .bind(&e.detail)
+            .bind(source)
+            .bind(&e.key)
+            .execute(&mut *tx)
+            .await?;
+            n += res.rows_affected();
+        }
+        tx.commit().await?;
+        Ok(n)
+    }
+
+    /// Oldest first.
+    pub async fn list_mr_events(&self, mr_id: i64) -> Result<Vec<MrEvent>> {
+        let rows = sqlx::query("SELECT * FROM mr_events WHERE mr_id = ? ORDER BY at, id")
+            .bind(mr_id)
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter().map(row_mr_event).collect()
     }
 
     /// `None` => all projects. Most recently updated first.
@@ -1066,6 +1218,32 @@ fn row_project(r: &SqliteRow) -> Result<Project> {
 }
 
 fn row_mr(r: &SqliteRow) -> Result<MergeRequest> {
+    // Reviewers = the forge's current list, plus anyone with a recorded state (GitHub drops
+    // reviewers from `requested_reviewers` once they have reviewed).
+    let names: Vec<String> = json_col(r, "reviewers")?;
+    let states: std::collections::BTreeMap<String, String> = json_col(r, "reviewer_states")?;
+    let mut reviewers: Vec<MrReviewer> = names
+        .iter()
+        .map(|n| MrReviewer {
+            username: n.clone(),
+            state: states
+                .get(n)
+                .and_then(|s| ReviewerState::from_str(s).ok())
+                .unwrap_or_default(),
+        })
+        .collect();
+    for (n, s) in &states {
+        if !names.contains(n) {
+            reviewers.push(MrReviewer {
+                username: n.clone(),
+                state: ReviewerState::from_str(s).unwrap_or_default(),
+            });
+        }
+    }
+    let head_sha: String = r.try_get("head_sha")?;
+    // A pipeline recorded for an older head says nothing about the current one.
+    let pipeline: Option<ForgePipeline> = json_col::<Option<ForgePipeline>>(r, "pipeline")?
+        .filter(|p| p.sha.is_empty() || p.sha == head_sha);
     Ok(MergeRequest {
         id: r.try_get("id")?,
         project_id: r.try_get("project_id")?,
@@ -1078,7 +1256,7 @@ fn row_mr(r: &SqliteRow) -> Result<MergeRequest> {
         web_url: r.try_get("web_url")?,
         draft: r.try_get("draft")?,
         labels: json_col(r, "labels")?,
-        head_sha: r.try_get("head_sha")?,
+        head_sha,
         base_sha: r.try_get("base_sha")?,
         start_sha: r.try_get("start_sha")?,
         last_reviewed_sha: r.try_get("last_reviewed_sha")?,
@@ -1086,6 +1264,37 @@ fn row_mr(r: &SqliteRow) -> Result<MergeRequest> {
         deletions: u32_col(r, "deletions")?,
         state: r.try_get("state")?,
         updated_at: r.try_get("updated_at")?,
+        assignees: json_col(r, "assignees")?,
+        reviewers,
+        created_at: r.try_get("created_at")?,
+        merged_at: r.try_get("merged_at")?,
+        closed_at: r.try_get("closed_at")?,
+        merged_by: r.try_get("merged_by")?,
+        approved_by: json_col(r, "approved_by")?,
+        approvals_required: u32_col(r, "approvals_required")?,
+        approvals_left: u32_col(r, "approvals_left")?,
+        merge_status: r.try_get("merge_status")?,
+        has_conflicts: r.try_get("has_conflicts")?,
+        unresolved_threads: r
+            .try_get::<Option<i64>, _>("unresolved_threads")?
+            .map(|v| u32::try_from(v.max(0)).unwrap_or(u32::MAX)),
+        pipeline,
+        notes_count: u32_col(r, "notes_count")?,
+        stage: MrStage::from_str(&r.try_get::<String, _>("stage")?).unwrap_or_default(),
+        stage_since: r.try_get("stage_since")?,
+        details_synced_at: r.try_get("details_synced_at")?,
+    })
+}
+
+fn row_mr_event(r: &SqliteRow) -> Result<MrEvent> {
+    Ok(MrEvent {
+        id: r.try_get("id")?,
+        mr_id: r.try_get("mr_id")?,
+        kind: MrEventKind::from_str(&r.try_get::<String, _>("kind")?)?,
+        actor: r.try_get("actor")?,
+        at: r.try_get("at")?,
+        detail: r.try_get("detail")?,
+        source: r.try_get("source")?,
     })
 }
 

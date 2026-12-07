@@ -14,7 +14,10 @@ use serde::Deserialize;
 
 use super::{truncate_msg, ForgeDiscussion, ForgeNote, ForgeProvider};
 use crate::error::{Result, WardenError};
-use crate::types::{DiffPosition, MergeRequest, MrReviewStatus, Project, RemoteProjectInfo};
+use crate::types::{
+    DiffPosition, ForgeEvent, ForgePipeline, MergeRequest, MrEventKind, MrReviewStatus, MrReviewer,
+    PipelineStatus, Project, RemoteProjectInfo, ReviewerState,
+};
 
 /// Items per page for list endpoints (GitLab max is 100).
 const PER_PAGE: u32 = 100;
@@ -200,10 +203,7 @@ impl ForgeProvider for GitlabProvider {
     }
 
     async fn open_mr_targets(&self, remote_id: &str) -> Result<Vec<String>> {
-        let path = format!(
-            "/projects/{}/merge_requests",
-            encode_project_id(remote_id)
-        );
+        let path = format!("/projects/{}/merge_requests", encode_project_id(remote_id));
         let raw: Vec<GlTargetBranch> = self
             .get_paginated(&path, &[("state", "opened".to_string())])
             .await?;
@@ -242,6 +242,69 @@ impl ForgeProvider for GitlabProvider {
             .json(self.request(Method::GET, &Self::mr_path(project, iid)))
             .await?;
         Ok(raw.into_model(project.id))
+    }
+
+    async fn list_closed_mrs(
+        &self,
+        project: &Project,
+        updated_after: &str,
+    ) -> Result<Vec<MergeRequest>> {
+        let path = format!("{}/merge_requests", Self::project_path(project));
+        let mut out = Vec::new();
+        for state in ["merged", "closed"] {
+            let raw: Vec<GlMergeRequest> = self
+                .get_paginated(
+                    &path,
+                    &[
+                        ("state", state.to_string()),
+                        ("updated_after", updated_after.to_string()),
+                        ("order_by", "updated_at".to_string()),
+                    ],
+                )
+                .await?;
+            out.extend(raw.into_iter().map(|r| r.into_model(project.id)));
+        }
+        out.sort_by_key(|m| m.iid);
+        Ok(out)
+    }
+
+    /// Approvals + reviewer states + discussions (for unresolved threads and the activity log).
+    /// The reviewers endpoint is missing on older GitLab; its failure only loses reviewer states.
+    async fn enrich_mr(&self, project: &Project, mr: &mut MergeRequest) -> Result<Vec<ForgeEvent>> {
+        let base = Self::mr_path(project, mr.iid);
+        let approvals: GlApprovals = self
+            .json(self.request(Method::GET, &format!("{base}/approvals")))
+            .await?;
+        let reviewers: Vec<GlReviewer> = match self
+            .json(self.request(Method::GET, &format!("{base}/reviewers")))
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::debug!(iid = mr.iid, error = %e, "gitlab reviewers endpoint unavailable");
+                Vec::new()
+            }
+        };
+        let discussions: Vec<GlDiscussion> = self
+            .get_paginated(&format!("{base}/discussions"), &[])
+            .await?;
+
+        mr.approved_by = approvals
+            .approved_by
+            .iter()
+            .map(|a| a.user.username.clone())
+            .filter(|u| !u.is_empty())
+            .collect();
+        mr.approvals_required = approvals.approvals_required.unwrap_or(0);
+        mr.approvals_left = approvals.approvals_left.unwrap_or(0);
+        apply_reviewer_states(mr, &reviewers);
+        mr.unresolved_threads = Some(
+            discussions
+                .iter()
+                .filter(|d| d.notes.iter().any(|n| n.resolvable && !n.resolved))
+                .count() as u32,
+        );
+        Ok(gitlab_events(mr, &discussions))
     }
 
     async fn list_discussions(&self, project: &Project, iid: u64) -> Result<Vec<ForgeDiscussion>> {
@@ -516,6 +579,20 @@ struct GlProject {
 struct GlApprovals {
     #[serde(default)]
     approved_by: Vec<GlApprover>,
+    /// Premium/Ultimate only.
+    #[serde(default)]
+    approvals_required: Option<u32>,
+    #[serde(default)]
+    approvals_left: Option<u32>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct GlReviewer {
+    #[serde(default)]
+    user: GlAuthor,
+    /// `unreviewed`, `review_started`, `reviewed`, `requested_changes`, `approved`, `unapproved`.
+    #[serde(default)]
+    state: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -595,6 +672,44 @@ struct GlMergeRequest {
     additions: Option<u32>,
     #[serde(default)]
     deletions: Option<u32>,
+    #[serde(default)]
+    assignees: Vec<GlAuthor>,
+    #[serde(default)]
+    reviewers: Vec<GlAuthor>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    merged_at: Option<String>,
+    #[serde(default)]
+    closed_at: Option<String>,
+    #[serde(default)]
+    merged_by: Option<GlAuthor>,
+    /// Newer name for `merged_by`.
+    #[serde(default)]
+    merge_user: Option<GlAuthor>,
+    /// GitLab 15.6+: `mergeable`, `ci_must_pass`, `conflict`, ...
+    #[serde(default)]
+    detailed_merge_status: Option<String>,
+    /// Older coarse status (`can_be_merged`, `cannot_be_merged`, ...), used when the detailed one is absent.
+    #[serde(default)]
+    merge_status: Option<String>,
+    #[serde(default)]
+    has_conflicts: Option<bool>,
+    #[serde(default)]
+    user_notes_count: Option<u32>,
+    /// Detail endpoint only.
+    #[serde(default)]
+    head_pipeline: Option<GlPipeline>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct GlPipeline {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    sha: String,
+    #[serde(default)]
+    web_url: String,
 }
 
 impl GlMergeRequest {
@@ -636,8 +751,201 @@ impl GlMergeRequest {
             deletions: self.deletions.unwrap_or(0),
             state: self.state,
             updated_at: self.updated_at.unwrap_or_default(),
+            assignees: names(self.assignees),
+            reviewers: names(self.reviewers)
+                .into_iter()
+                .map(|username| MrReviewer {
+                    username,
+                    state: ReviewerState::Pending,
+                })
+                .collect(),
+            created_at: self.created_at.unwrap_or_default(),
+            merged_at: self.merged_at,
+            closed_at: self.closed_at,
+            merged_by: self
+                .merge_user
+                .or(self.merged_by)
+                .map(|u| u.username)
+                .filter(|u| !u.is_empty()),
+            merge_status: self
+                .detailed_merge_status
+                .or(self.merge_status)
+                .unwrap_or_default(),
+            has_conflicts: self.has_conflicts,
+            notes_count: self.user_notes_count.unwrap_or(0),
+            pipeline: self.head_pipeline.map(|p| ForgePipeline {
+                status: PipelineStatus::from_forge(&p.status),
+                sha: p.sha,
+                web_url: p.web_url,
+            }),
+            ..Default::default()
         }
     }
+}
+
+/// Merges `/reviewers` states and approvers into `mr.reviewers` (approvers who weren't asked to
+/// review still count as reviewers who approved).
+fn apply_reviewer_states(mr: &mut MergeRequest, reviewers: &[GlReviewer]) {
+    for r in reviewers {
+        let name = r.user.username.clone();
+        if name.is_empty() {
+            continue;
+        }
+        let state = match r.state.as_str() {
+            "approved" => ReviewerState::Approved,
+            "requested_changes" => ReviewerState::ChangesRequested,
+            "reviewed" => ReviewerState::Commented,
+            _ => ReviewerState::Pending,
+        };
+        match mr.reviewers.iter_mut().find(|x| x.username == name) {
+            Some(x) => x.state = state,
+            None => mr.reviewers.push(MrReviewer {
+                username: name,
+                state,
+            }),
+        }
+    }
+    for a in mr.approved_by.clone() {
+        match mr.reviewers.iter_mut().find(|x| x.username == a) {
+            Some(x) => x.state = ReviewerState::Approved,
+            None => mr.reviewers.push(MrReviewer {
+                username: a,
+                state: ReviewerState::Approved,
+            }),
+        }
+    }
+}
+
+/// Activity from discussions: system notes become typed events, people's notes `Commented`.
+/// Open / merge / close come from the MR's own dates (their system notes vary across versions).
+fn gitlab_events(mr: &MergeRequest, discussions: &[GlDiscussion]) -> Vec<ForgeEvent> {
+    let mut out = lifecycle_events(mr);
+    for d in discussions {
+        for n in &d.notes {
+            let actor = n
+                .author
+                .as_ref()
+                .map(|a| a.username.clone())
+                .unwrap_or_default();
+            let (kind, detail) = if n.system {
+                match system_note_kind(&n.body) {
+                    Some(k) => k,
+                    None => continue,
+                }
+            } else {
+                (MrEventKind::Commented, excerpt(&n.body))
+            };
+            if n.created_at.is_empty() {
+                continue;
+            }
+            out.push(ForgeEvent {
+                key: format!("note:{}", n.id),
+                kind,
+                actor,
+                at: n.created_at.clone(),
+                detail,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.at.cmp(&b.at));
+    out
+}
+
+/// Opened / merged / closed events from the MR's dates (shared by both forges).
+pub(crate) fn lifecycle_events(mr: &MergeRequest) -> Vec<ForgeEvent> {
+    let mut out = Vec::new();
+    if !mr.created_at.is_empty() {
+        out.push(ForgeEvent {
+            key: "opened".into(),
+            kind: MrEventKind::Opened,
+            actor: mr.author.clone(),
+            at: mr.created_at.clone(),
+            detail: String::new(),
+        });
+    }
+    if let Some(at) = mr.merged_at.clone().filter(|s| !s.is_empty()) {
+        out.push(ForgeEvent {
+            key: "merged".into(),
+            kind: MrEventKind::Merged,
+            actor: mr.merged_by.clone().unwrap_or_default(),
+            at,
+            detail: String::new(),
+        });
+    } else if mr.state == "closed" {
+        if let Some(at) = mr.closed_at.clone().filter(|s| !s.is_empty()) {
+            out.push(ForgeEvent {
+                key: format!("closed:{at}"),
+                kind: MrEventKind::Closed,
+                actor: String::new(),
+                at,
+                detail: String::new(),
+            });
+        }
+    }
+    out
+}
+
+/// Maps a GitLab system note to an event kind (+ detail). Unknown notes are dropped.
+fn system_note_kind(body: &str) -> Option<(MrEventKind, String)> {
+    let b = body.trim();
+    let l = b.to_ascii_lowercase();
+    let first = l.lines().next().unwrap_or("");
+    let rest = |prefix: &str| {
+        b[prefix.len().min(b.len())..]
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    if l.starts_with("unapproved this merge request") {
+        Some((MrEventKind::Unapproved, String::new()))
+    } else if l.starts_with("approved this merge request") {
+        Some((MrEventKind::Approved, String::new()))
+    } else if first.contains("requested changes") {
+        Some((MrEventKind::ChangesRequested, String::new()))
+    } else if first.starts_with("added ") && first.contains("commit") {
+        Some((
+            MrEventKind::Pushed,
+            b.lines().next().unwrap_or("").trim().to_string(),
+        ))
+    } else if l.starts_with("requested review from") {
+        Some((MrEventKind::ReviewRequested, rest("requested review from")))
+    } else if l.starts_with("assigned to") {
+        Some((MrEventKind::Assigned, rest("assigned to")))
+    } else if l.starts_with("marked this merge request as **draft**")
+        || l.starts_with("marked as a **work in progress**")
+    {
+        Some((MrEventKind::MarkedDraft, String::new()))
+    } else if l.starts_with("marked this merge request as **ready**")
+        || l.starts_with("unmarked as a **work in progress**")
+    {
+        Some((MrEventKind::MarkedReady, String::new()))
+    } else if l.starts_with("reopened") {
+        Some((MrEventKind::Reopened, String::new()))
+    } else {
+        None
+    }
+}
+
+/// First line of a comment, at most 140 chars (for timeline tooltips).
+pub(crate) fn excerpt(body: &str) -> String {
+    let line = body.trim().lines().next().unwrap_or("").trim();
+    if line.chars().count() <= 140 {
+        line.to_string()
+    } else {
+        let mut s: String = line.chars().take(139).collect();
+        s.push('…');
+        s
+    }
+}
+
+fn names(users: Vec<GlAuthor>) -> Vec<String> {
+    users
+        .into_iter()
+        .map(|u| u.username)
+        .filter(|u| !u.is_empty())
+        .collect()
 }
 
 #[derive(Debug, Deserialize)]
@@ -688,6 +996,8 @@ struct GlNote {
     id: u64,
     #[serde(default)]
     body: String,
+    #[serde(default)]
+    created_at: String,
     #[serde(default)]
     author: Option<GlAuthor>,
     #[serde(default)]

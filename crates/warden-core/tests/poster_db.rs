@@ -46,6 +46,7 @@ fn mr(project_id: i64, iid: u64) -> MergeRequest {
         deletions: 2,
         state: "opened".into(),
         updated_at: format!("2026-11-25T10:00:0{iid}Z"),
+        ..Default::default()
     }
 }
 

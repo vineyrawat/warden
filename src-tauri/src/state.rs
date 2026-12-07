@@ -269,6 +269,13 @@ impl AppState {
                     Ok(ids) => ids.into_iter().for_each(|id| self.enqueue(id)),
                     Err(e) => self.notice("error", format!("Poll of {} failed: {e}", project.name)),
                 }
+                // People, approvals, pipeline, history and stages (logged, never fails the poll).
+                match warden_core::sync::sync_project_now(&self.db, provider.as_ref(), project)
+                    .await
+                {
+                    Ok(r) => tracing::debug!(project = %project.name, ?r, "MR sync"),
+                    Err(e) => tracing::warn!(project = %project.name, error = %e, "MR sync failed"),
+                }
                 self.events.emit(AppEvent::MrsUpdated {
                     project_id: project.id,
                 });

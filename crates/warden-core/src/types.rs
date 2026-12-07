@@ -252,6 +252,53 @@ pub struct MergeRequest {
     /// `opened` | `merged` | `closed`
     pub state: String,
     pub updated_at: String,
+
+    // --- MR workspace (people, dates, merge readiness). Filled by the forge list/detail calls and
+    // by `sync::sync_project`; all default to "unknown" so older rows and tests stay valid. ---
+    #[serde(default)]
+    pub assignees: Vec<String>,
+    /// Requested reviewers plus anyone who reviewed, with where each one stands.
+    #[serde(default)]
+    pub reviewers: Vec<MrReviewer>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub merged_at: Option<String>,
+    #[serde(default)]
+    pub closed_at: Option<String>,
+    #[serde(default)]
+    pub merged_by: Option<String>,
+    #[serde(default)]
+    pub approved_by: Vec<String>,
+    /// Approvals the forge requires (0 = no rule known: one approval is enough).
+    #[serde(default)]
+    pub approvals_required: u32,
+    #[serde(default)]
+    pub approvals_left: u32,
+    /// The forge's own merge verdict, verbatim: GitLab `detailed_merge_status`
+    /// (`mergeable`, `ci_must_pass`, `conflict`, ...) or GitHub `mergeable_state` (`clean`, `blocked`, ...).
+    #[serde(default)]
+    pub merge_status: String,
+    /// `None` until the forge has said.
+    #[serde(default)]
+    pub has_conflicts: Option<bool>,
+    /// Resolvable threads still open. `None` when the forge can't tell (GitHub REST).
+    #[serde(default)]
+    pub unresolved_threads: Option<u32>,
+    /// The forge's pipeline / checks for `head_sha` (not Warden's local CI run).
+    #[serde(default)]
+    pub pipeline: Option<ForgePipeline>,
+    #[serde(default)]
+    pub notes_count: u32,
+    /// Derived by `stage::stage_of`; stored so stage changes can be recorded as events.
+    #[serde(default)]
+    pub stage: MrStage,
+    /// When the MR entered `stage` (best estimate for history from before Warden watched it).
+    #[serde(default)]
+    pub stage_since: Option<String>,
+    /// Last time approvals, reviewer states, threads and events were fetched.
+    #[serde(default)]
+    pub details_synced_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
@@ -822,4 +869,189 @@ pub struct SkippedMrs {
     pub count: u32,
     /// Distinct target branches of the skipped MRs, sorted.
     pub branches: Vec<String>,
+}
+
+/// Where a reviewer stands on an MR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../ui/src/bindings/")]
+pub enum ReviewerState {
+    /// Asked to review, hasn't yet.
+    #[default]
+    Pending,
+    /// Left comments without approving or requesting changes.
+    Commented,
+    Approved,
+    ChangesRequested,
+}
+string_enum!(ReviewerState {
+    Pending => "pending",
+    Commented => "commented",
+    Approved => "approved",
+    ChangesRequested => "changes_requested",
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/bindings/")]
+pub struct MrReviewer {
+    pub username: String,
+    pub state: ReviewerState,
+}
+
+/// Normalised forge pipeline / checks status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../ui/src/bindings/")]
+pub enum PipelineStatus {
+    Success,
+    Failed,
+    Running,
+    Pending,
+    Canceled,
+    Skipped,
+    Manual,
+    #[default]
+    Unknown,
+}
+string_enum!(PipelineStatus {
+    Success => "success",
+    Failed => "failed",
+    Running => "running",
+    Pending => "pending",
+    Canceled => "canceled",
+    Skipped => "skipped",
+    Manual => "manual",
+    Unknown => "unknown",
+});
+
+impl PipelineStatus {
+    /// Maps GitLab pipeline statuses (and GitHub combined-status states) onto the normalised set.
+    pub fn from_forge(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "success" | "passed" => Self::Success,
+            "failed" | "failure" | "error" => Self::Failed,
+            "running" | "in_progress" => Self::Running,
+            "pending"
+            | "created"
+            | "waiting_for_resource"
+            | "preparing"
+            | "scheduled"
+            | "queued"
+            | "waiting"
+            | "requested" => Self::Pending,
+            "canceled" | "cancelled" | "canceling" => Self::Canceled,
+            "skipped" => Self::Skipped,
+            "manual" => Self::Manual,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// Still going: worth re-checking on the next poll.
+    pub fn is_active(&self) -> bool {
+        matches!(self, Self::Running | Self::Pending)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/bindings/")]
+pub struct ForgePipeline {
+    pub status: PipelineStatus,
+    /// Commit the pipeline ran on; a pipeline for an older head is ignored.
+    pub sha: String,
+    pub web_url: String,
+}
+
+/// Where an MR is in its life, derived from forge state (see `stage::stage_of`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../ui/src/bindings/")]
+pub enum MrStage {
+    Draft,
+    #[default]
+    NeedsReview,
+    ChangesRequested,
+    /// Approved, but something still blocks the merge.
+    Approved,
+    Ready,
+    Merged,
+    Closed,
+}
+string_enum!(MrStage {
+    Draft => "draft",
+    NeedsReview => "needs_review",
+    ChangesRequested => "changes_requested",
+    Approved => "approved",
+    Ready => "ready",
+    Merged => "merged",
+    Closed => "closed",
+});
+
+/// Kinds of MR activity kept for the timeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../ui/src/bindings/")]
+pub enum MrEventKind {
+    Opened,
+    Pushed,
+    Commented,
+    ReviewRequested,
+    Assigned,
+    Approved,
+    Unapproved,
+    ChangesRequested,
+    /// A review submitted with comments only.
+    Reviewed,
+    MarkedDraft,
+    MarkedReady,
+    Merged,
+    Closed,
+    Reopened,
+    /// Recorded by Warden when the derived stage changes; `detail` is `from>to`.
+    Stage,
+}
+string_enum!(MrEventKind {
+    Opened => "opened",
+    Pushed => "pushed",
+    Commented => "commented",
+    ReviewRequested => "review_requested",
+    Assigned => "assigned",
+    Approved => "approved",
+    Unapproved => "unapproved",
+    ChangesRequested => "changes_requested",
+    Reviewed => "reviewed",
+    MarkedDraft => "marked_draft",
+    MarkedReady => "marked_ready",
+    Merged => "merged",
+    Closed => "closed",
+    Reopened => "reopened",
+    Stage => "stage",
+});
+
+/// One entry of an MR's activity history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/bindings/")]
+pub struct MrEvent {
+    #[ts(type = "number")]
+    pub id: i64,
+    #[ts(type = "number")]
+    pub mr_id: i64,
+    pub kind: MrEventKind,
+    pub actor: String,
+    /// RFC 3339.
+    pub at: String,
+    /// Kind-specific: who was asked to review / assigned, a comment excerpt, `from>to` for stages.
+    pub detail: String,
+    /// `forge` or `warden`.
+    pub source: String,
+}
+
+/// An event as read from the forge, before it is stored. `key` is stable per MR so re-syncs
+/// don't duplicate it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForgeEvent {
+    pub key: String,
+    pub kind: MrEventKind,
+    pub actor: String,
+    pub at: String,
+    pub detail: String,
 }

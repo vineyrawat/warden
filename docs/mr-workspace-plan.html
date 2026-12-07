@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Warden MR Workspace</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+/* VOICE work: a product plan read by the person who will approve it
+   IDEA Warden's own app window: the plan is shown in the app it describes
+   PICTURE the MR board as it would look in Warden, then the timeline and MR page
+   COLOUR Warden tokens: white surface, ink, accent blue, stage colours from the app
+   TYPE IBM Plex Sans + IBM Plex Mono, as in the app
+   LAYOUT title + ask, board full width, then gap table, views, phases, decisions; stacks under 600px */
+:root{color-scheme:light dark;
+--bg:light-dark(#f5f6f8,#0f1218);--surface:light-dark(#fff,#161a22);--surface-2:light-dark(#eef1f5,#1d222c);
+--fg:light-dark(#151a23,#e5e8ee);--muted:light-dark(#5b6474,#939cab);--line:light-dark(#dde2ea,#2a303b);
+--accent:light-dark(#2f5bd3,#86a2f2);--accent-soft:light-dark(#e7edfc,#1c2540);
+--red:light-dark(#c2362c,#f07c72);--red-soft:light-dark(#fbe8e6,#3a1d1b);
+--orange:light-dark(#b8640f,#efa35b);--orange-soft:light-dark(#fbefe1,#37281a);
+--green:light-dark(#1d8048,#62cf90);--green-soft:light-dark(#e2f3e9,#15301f);
+--grey:light-dark(#8a93a3,#6b7484);--grey-soft:light-dark(#eceff3,#232833);--chrome:light-dark(#e7eaef,#20252f);
+--sans:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"IBM Plex Mono",ui-monospace,Menlo,monospace}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 var(--sans);overflow-x:clip}
+.wrap{max-width:1240px;margin:0 auto;padding:0 max(4vw,16px)}
+header{padding:40px 0 20px}
+h1{font-size:clamp(30px,4.4vw,44px);line-height:1.08;letter-spacing:-.02em;margin:0 0 12px;text-wrap:balance;font-weight:700}
+.lede{font-size:17px;max-width:70ch;margin:0;color:var(--fg)}
+.lede b{font-weight:600}
+nav.scroll{display:flex;gap:6px;overflow-x:auto;padding:10px 0;margin-top:18px;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+nav.scroll a{flex:none;color:var(--fg);text-decoration:none;font-size:14px;padding:6px 10px;border-radius:6px}
+nav.scroll a:hover,nav.scroll a:focus-visible{background:var(--surface-2);outline:none}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5;background:var(--bg)}}
+section{padding:36px 0 8px}
+h2{font-size:26px;line-height:1.15;letter-spacing:-.01em;margin:0 0 8px}
+h3{font-size:17px;margin:22px 0 6px}
+p{max-width:72ch}
+.note{font-size:13px;color:var(--muted)}
+.mono{font-family:var(--mono)}
+/* app window */
+.win{background:var(--surface);border:1px solid var(--line);border-radius:10px;overflow:hidden;box-shadow:0 1px 2px rgb(0 0 0/.06)}
+.bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;background:var(--chrome);border-bottom:1px solid var(--line);font-size:13px}
+.dots{display:flex;gap:6px;margin-right:6px}.dots i{width:11px;height:11px;border-radius:50%;background:var(--line)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.seg span{padding:3px 10px;font-size:12.5px}.seg .on{background:var(--surface);font-weight:600}
+.chip{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;font-size:11.5px;font-weight:500;white-space:nowrap;background:var(--grey-soft);color:var(--muted)}
+.c-green{background:var(--green-soft);color:var(--green)}.c-orange{background:var(--orange-soft);color:var(--orange)}
+.c-red{background:var(--red-soft);color:var(--red)}.c-blue{background:var(--accent-soft);color:var(--accent)}
+.sp{flex:1}
+/* board */
+.board{display:grid;grid-template-columns:repeat(6,minmax(208px,1fr));gap:10px;padding:12px;overflow-x:auto;background:var(--surface-2)}
+.col h4{display:flex;align-items:center;gap:6px;margin:2px 2px 8px;font-size:12.5px;font-weight:600}
+.col h4 .n{font-family:var(--mono);color:var(--muted);font-weight:500}
+.col h4 .sw{width:8px;height:8px;border-radius:2px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:7px;padding:8px 9px;margin-bottom:8px;font-size:12.5px;display:grid;gap:5px}
+.card .t{font-weight:600;line-height:1.3}
+.row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.av{width:20px;height:20px;border-radius:50%;display:inline-grid;place-items:center;font-size:10px;font-weight:600;color:#fff;flex:none}
+.dot{width:8px;height:8px;border-radius:50%;flex:none}
+.age{font-family:var(--mono);font-size:11.5px;color:var(--muted);white-space:nowrap}
+.age.hot{color:var(--red);font-weight:600}
+.wait{font-size:11.5px;color:var(--muted)}
+.wait b{color:var(--fg);font-weight:600}
+/* tables */
+.tw{overflow-x:auto;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:8px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12.5px;font-weight:600;color:var(--muted);background:var(--surface-2)}
+tr:last-child td{border-bottom:0}
+td.ok{color:var(--green);white-space:nowrap}td.part{color:var(--orange);white-space:nowrap}td.no{color:var(--red);white-space:nowrap}
+/* timeline */
+.tl{padding:12px 14px 16px}
+.axis,.tlr{display:grid;grid-template-columns:minmax(120px,230px) minmax(0,1fr) 64px;gap:10px;align-items:center}
+.axis{font-family:var(--mono);font-size:11px;color:var(--muted);margin-bottom:6px}
+.ticks{position:relative;height:16px}.ticks span{position:absolute;transform:translateX(-50%);white-space:nowrap}
+.tlr{padding:5px 0;border-top:1px solid var(--line);font-size:12.5px}
+.tlr .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.track{position:relative;height:18px;background:repeating-linear-gradient(90deg,transparent 0 calc(100%/14 - 1px),var(--line) calc(100%/14 - 1px) calc(100%/14))}
+.bar2{position:absolute;top:3px;height:12px;display:flex;border-radius:3px;overflow:hidden}
+.bar2 i{height:100%}
+.mk{position:absolute;top:0;width:2px;height:18px;background:var(--fg);opacity:.55}
+.today{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--accent)}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--muted);padding:0 14px 12px}
+.legend span{display:inline-flex;align-items:center;gap:5px}.legend i{width:12px;height:8px;border-radius:2px}
+/* mr page */
+.mr{display:grid;grid-template-columns:minmax(0,1fr) 260px}
+.mr-main{padding:14px 16px;border-right:1px solid var(--line)}
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin:10px 0 12px;overflow-x:auto}
+.tabs span{flex:none;padding:6px 10px;font-size:13px;color:var(--muted)}.tabs .on{color:var(--fg);font-weight:600;box-shadow:inset 0 -2px 0 var(--accent)}
+.check{display:flex;gap:8px;align-items:center;font-size:13.5px;padding:5px 0}
+.side{padding:14px;font-size:13px;display:grid;gap:12px;align-content:start}
+.side dt{color:var(--muted);font-size:12px}.side dd{margin:2px 0 0}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:32px;padding:0 12px;border-radius:6px;border:1px solid var(--line);background:var(--surface);font:500 13px var(--sans);color:var(--fg)}
+.btn.pri{background:var(--green);border-color:var(--green);color:#fff}
+.thread{border:1px solid var(--line);border-radius:7px;padding:8px 10px;font-size:13px;margin-top:8px}
+/* phases */
+.phases{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px}
+.ph{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:14px 16px}
+.ph h3{margin:0 0 2px;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.ph .sz{font-family:var(--mono);font-size:12px;color:var(--muted);font-weight:500}
+.ph ul{margin:8px 0 0;padding-left:18px;font-size:14.5px}.ph li{margin:3px 0}
+.ph .done{font-size:13px;color:var(--muted);margin:8px 0 0}
+ol.dec{padding-left:20px;max-width:80ch}ol.dec li{margin:10px 0}
+.rule{font-family:var(--mono);font-size:13px;background:var(--surface-2);border-radius:6px;padding:10px 12px;overflow-x:auto;white-space:pre;line-height:1.6}
+footer{padding:40px 0 60px}
+@media(max-width:760px){.mr{grid-template-columns:1fr}.mr-main{border-right:0;border-bottom:1px solid var(--line)}}
+@media(max-width:600px){header{padding-top:24px}table{font-size:13px}th,td{padding:6px 8px}.axis,.tlr{grid-template-columns:92px minmax(0,1fr) 44px;gap:6px}.tlr{font-size:11.5px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<h1>Plan: run every merge request from Warden</h1>
+<p class="lede">Today Warden reviews MRs, but you still go to GitLab to <b>read threads, approve, assign, check the pipeline and merge</b>. This plan brings all of that into Warden in six phases. It adds three new views: a <b>board</b> grouped by stage, a <b>timeline</b> showing how long each MR has been open and where it waited, and a <b>people</b> view showing who has what and for how long. Phase 1 is data only. Each screen gets a mockup for your approval before it is built.</p>
+<nav class="scroll" aria-label="Sections">
+<a href="#board">Board</a><a href="#gaps">What's missing</a><a href="#stages">Stages</a><a href="#mr-page">MR page</a><a href="#timeline">Timeline</a><a href="#people">People</a><a href="#phases">Phases</a><a href="#decisions">Decisions</a><a href="#risks">Risks</a>
+</nav>
+</header>
+
+<section id="board" style="padding-top:12px">
+<div class="win" role="img" aria-label="Mockup of the Warden MR board with six stage columns">
+<div class="bar"><span class="dots"><i></i><i></i><i></i></span>
+<span class="seg"><span>Inbox</span><span class="on">Board</span><span>Timeline</span><span>People</span></span>
+<span class="sp"></span>
+<span class="seg"><span class="on">All</span><span>Mine</span><span>Waiting on me</span></span>
+<span class="chip">Project: all</span><span class="chip">Assignee: anyone</span></div>
+<div class="board" id="boardEl"></div>
+</div>
+<p class="note">Mockup with sample MRs and names. Cards show: MR number, title, project, assignee, days open, CI dot, Warden verdict, and whose turn it is. A red age means idle for more than 3 days.</p>
+</section>
+
+<section id="gaps">
+<h2>What you still open GitLab or GitHub for</h2>
+<p>Warden fetches only open MRs and the basic fields it needs to review. Everything below is missing or only partly there today.</p>
+<div class="tw"><table>
+<thead><tr><th>Task</th><th>In Warden now</th><th>Plan</th></tr></thead>
+<tbody id="gapRows"></tbody>
+</table></div>
+</section>
+
+<section id="stages">
+<h2>One stage per MR, worked out the same way everywhere</h2>
+<p>The board columns, the Inbox chip and the timeline colours all come from one function in warden-core. Each MR is in exactly one stage, and each stage says whose move it is.</p>
+<div class="rule">Draft              forge draft flag set                                   → author
+Needs review       not draft, no approval, no open change request         → reviewers
+                   (new commits after a change request also land here)
+Changes requested  a reviewer or Warden asked for changes on this head     → author
+Approved           approvals met, but CI failing/running, conflicts,      → author or CI
+                   unresolved threads, or Warden hasn't reviewed head
+Ready to merge     approved + pipeline passed + no conflicts               → merger
+                   + all threads resolved + Warden reviewed head
+                   (GitLab detailed_merge_status = mergeable,
+                    GitHub mergeable_state = clean)
+Merged / closed    shown for the last 30 days                             → nobody</div>
+</section>
+
+<section id="mr-page">
+<h2>An MR page that replaces the GitLab tab</h2>
+<p>Double-clicking a card or Inbox row opens this page. The checklist at the top answers "is it ready to merge?", and each red line links to the thing that blocks it. Warden's own review becomes one tab among the others.</p>
+<div class="win" role="img" aria-label="Mockup of the MR page with merge checklist, tabs and a side panel">
+<div class="bar"><span class="dots"><i></i><i></i><i></i></span><b class="mono">!412</b><span>Retry failed webhook deliveries</span><span class="chip c-blue">Approved</span><span class="sp"></span><span class="btn">Approve</span><span class="btn pri">Merge…</span></div>
+<div class="mr">
+<div class="mr-main">
+<div class="check"><span class="dot" style="background:var(--green)"></span>2 of 2 approvals (Meera, Warden)</div>
+<div class="check"><span class="dot" style="background:var(--green)"></span>Warden reviewed the latest commit <span class="mono note">a91c3f2</span></div>
+<div class="check"><span class="dot" style="background:var(--red)"></span>Pipeline failed: <span class="mono">test:integration</span> <span class="note">· Retry</span></div>
+<div class="check"><span class="dot" style="background:var(--orange)"></span>1 unresolved thread</div>
+<div class="check"><span class="dot" style="background:var(--green)"></span>No conflicts with <span class="mono">main</span></div>
+<div class="tabs"><span class="on">Conversation · 6</span><span>Changes</span><span>Commits · 4</span><span>Pipeline</span><span>Warden review</span><span>Timeline</span></div>
+<div class="thread"><b>Meera</b> <span class="note">on worker.rs:88 · 2d</span><br>Should the backoff cap at 10 minutes?<br><span class="note">Reply · Resolve</span></div>
+<div class="thread"><b>Ravi</b> <span class="note">pushed 2 commits · 1d</span></div>
+</div>
+<dl class="side">
+<div><dt>Author</dt><dd>Ravi</dd></div>
+<div><dt>Assignee</dt><dd>Ravi · <span class="note">change</span></dd></div>
+<div><dt>Reviewers</dt><dd>Meera (approved), Tom (pending 2d) · <span class="note">add</span></dd></div>
+<div><dt>Labels</dt><dd><span class="chip">backend</span> <span class="chip">webhooks</span> · <span class="note">edit</span></dd></div>
+<div><dt>Open for</dt><dd>6 days · first review after 1 day</dd></div>
+<div><dt>Waiting on</dt><dd><b>Ravi</b> to fix CI, 1 day</dd></div>
+<div><dt>More</dt><dd><span class="note">Mark as draft · Close · Rebase · Copy link</span></dd></div>
+</dl>
+</div>
+</div>
+<p class="note">Mockup. Merge opens a confirm dialog with squash, delete source branch, and "merge when pipeline succeeds".</p>
+</section>
+
+<section id="timeline">
+<h2>Timeline: how long each MR lived and where it waited</h2>
+<p>One row per MR over the last 14 days. Bars are coloured by stage, so long grey or orange stretches show where work stalled. Ticks mark pushes and reviews. The right column is days open.</p>
+<div class="win" role="img" aria-label="Mockup of the MR timeline with stage-coloured bars over 14 days">
+<div class="bar"><span class="dots"><i></i><i></i><i></i></span><span class="seg"><span>Inbox</span><span>Board</span><span class="on">Timeline</span><span>People</span></span><span class="sp"></span><span class="seg"><span>7d</span><span class="on">14d</span><span>30d</span></span><span class="chip">Group: MR</span></div>
+<div class="tl">
+<div class="axis"><span></span><div class="ticks" id="ticks"></div><span>open</span></div>
+<div id="tlRows"></div>
+</div>
+<div class="legend" id="legend"></div>
+</div>
+<p class="note">Mockup with sample data. History comes from forge events (GitLab state, approval and note events; GitHub timeline API), and Warden saves every stage change it sees from then on.</p>
+</section>
+
+<section id="people">
+<h2>People: who has what, and for how long</h2>
+<p>One row per person in watched projects. "Waiting on them" counts MRs whose next move is theirs, from the stage rules above. Clicking a row filters the board to that person.</p>
+<div class="tw"><table>
+<thead><tr><th>Person</th><th>Authored open</th><th>Assigned</th><th>Reviews waiting on them</th><th>Oldest wait</th><th>Median time to merge (30d)</th></tr></thead>
+<tbody id="pplRows"></tbody>
+</table></div>
+<p class="note">Sample data.</p>
+</section>
+
+<section id="phases">
+<h2>Six phases, about six weeks in total</h2>
+<p>Each phase ships on its own and keeps the app working. Every phase that changes a screen starts with a mockup for your approval.</p>
+<div class="phases" id="phaseEl"></div>
+</section>
+
+<section id="decisions">
+<h2>Decisions I need from you</h2>
+<ol class="dec">
+<li><b>Board drag-and-drop.</b> My suggestion: only safe moves by drag (Draft ↔ Needs review). Approve and Merge stay as buttons with a confirm step, so a slip of the mouse can't merge code.</li>
+<li><b>Whose MRs.</b> My suggestion: every MR in watched projects (the team view), with <i>Mine</i> and <i>Waiting on me</i> filters. The alternative is only MRs you author or review.</li>
+<li><b>History window.</b> My suggestion: keep merged and closed MRs for 30 days on the board and 90 days for timeline and people stats.</li>
+<li><b>GitHub.</b> My suggestion: Phase 1 data covers both forges. GitLab gets every action first, and GitHub actions follow in the same phase if the API maps one to one.</li>
+<li><b>Stage names and rules.</b> Are the six stages above right for your team, or do you use labels such as <span class="mono">needs-qa</span> that should become their own columns?</li>
+</ol>
+</section>
+
+<section id="risks">
+<h2>Risks and how the plan handles them</h2>
+<div class="tw"><table>
+<thead><tr><th>Risk</th><th>Handling</th></tr></thead>
+<tbody>
+<tr><td>Warden writes to real MRs (merge, approve, close)</td><td>A confirm dialog on every irreversible action, the "posting paused" switch covers all writes, and every action goes in the audit log with the MR and the user.</td></tr>
+<tr><td>More API calls per poll</td><td>Fetch only MRs changed since the last poll (<span class="mono">updated_after</span> on GitLab, <span class="mono">since</span> plus ETags on GitHub). Load threads, commits and events only when an MR changed or its page is open.</td></tr>
+<tr><td>Token scope</td><td>Merge and assign need write scope (<span class="mono">api</span> on GitLab, <span class="mono">repo</span> on GitHub). Connections checks the scope and hides actions the token can't perform, with a short reason.</td></tr>
+<tr><td>Stage rules disagree with the forge</td><td>When GitLab or GitHub says an MR can't merge, that wins over Warden's own checks. The checklist shows the forge's reason word for word.</td></tr>
+<tr><td>Timeline history before Warden watched</td><td>Rebuilt from forge events on first sync. Where events are missing, the bar starts grey and says "history before watch date is partial".</td></tr>
+</tbody></table></div>
+</section>
+<footer><p class="note">Plan only; nothing is built yet. Source file: <span class="mono">warden/docs/mr-workspace-plan.html</span></p></footer>
+</div>
+
+<script>
+{
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const P={Ravi:"#2f5bd3",Meera:"#1d8048",Tom:"#b8640f",Asha:"#8a3fb8",Lena:"#c2362c"};
+const av=n=>`<span class="av" style="background:${P[n]}" title="${esc(n)}">${esc(n.slice(0,2))}</span>`;
+const ciC={pass:"var(--green)",fail:"var(--red)",run:"var(--accent)",none:"var(--line)"};
+const STAGES=[["draft","Draft","var(--grey)"],["review","Needs review","var(--accent)"],["changes","Changes requested","var(--orange)"],["approved","Approved","#5b7fe0"],["ready","Ready to merge","var(--green)"],["merged","Merged · 7d","var(--muted)"]];
+const MRS=[
+{s:"draft",iid:431,t:"Export invoices as CSV",p:"billing",a:"Asha",d:1,idle:0,ci:"run",w:"Asha"},
+{s:"draft",iid:428,t:"Spike: move cron jobs to queues",p:"api",a:"Tom",d:9,idle:5,ci:"none",w:"Tom"},
+{s:"review",iid:430,t:"Paginate audit log endpoint",p:"api",a:"Meera",d:2,idle:2,ci:"pass",v:["Approve","c-green"],w:"Tom",th:0},
+{s:"review",iid:419,t:"Dark mode for settings",p:"web-app",a:"Lena",d:7,idle:4,ci:"pass",v:["Comment","c-blue"],w:"Ravi",th:2},
+{s:"review",iid:425,t:"Rate-limit login attempts",p:"api",a:"Ravi",d:3,idle:1,ci:"pass",v:["Approve","c-green"],w:"Meera",th:0},
+{s:"changes",iid:417,t:"Fix tax rounding on refunds",p:"billing",a:"Asha",d:8,idle:3,ci:"fail",v:["Request changes","c-orange"],w:"Asha",th:3},
+{s:"changes",iid:422,t:"Upgrade auth library",p:"web-app",a:"Tom",d:5,idle:1,ci:"pass",v:["Request changes","c-orange"],w:"Tom",th:1},
+{s:"approved",iid:412,t:"Retry failed webhook deliveries",p:"api",a:"Ravi",d:6,idle:1,ci:"fail",v:["Approve","c-green"],w:"Ravi",th:1},
+{s:"ready",iid:426,t:"Add index on events.created_at",p:"api",a:"Meera",d:2,idle:0,ci:"pass",v:["Approve","c-green"],w:"You",th:0},
+{s:"ready",iid:420,t:"Copy changes on pricing page",p:"web-app",a:"Lena",d:4,idle:1,ci:"pass",v:["Approve","c-green"],w:"You",th:0},
+{s:"merged",iid:409,t:"Upgrade Rust to 1.84",p:"api",a:"Ravi",d:3,ci:"pass",m:"2d ago"},
+{s:"merged",iid:415,t:"Fix flaky checkout test",p:"web-app",a:"Asha",d:1,ci:"pass",m:"today"}];
+const card=m=>{
+const ageCls=m.idle>3?"age hot":"age";
+const ageTxt=m.s==="merged"?`merged ${esc(m.m)}`:`${m.d}d open${m.idle>3?` · idle ${m.idle}d`:""}`;
+return `<div class="card"><div class="row"><span class="mono note">!${m.iid}</span><span class="note">${esc(m.p)}</span><span class="sp"></span><span class="dot" style="background:${ciC[m.ci]}" title="CI"></span></div>
+<div class="t">${esc(m.t)}</div>
+<div class="row">${av(m.a)}<span class="${ageCls}">${ageTxt}</span>${m.v?`<span class="sp"></span><span class="chip ${m.v[1]}">${esc(m.v[0])}</span>`:""}</div>
+${m.w?`<div class="wait">Waiting on <b>${esc(m.w)}</b>${m.th?` · ${m.th} thread${m.th>1?"s":""}`:""}</div>`:""}</div>`};
+document.getElementById("boardEl").innerHTML=STAGES.map(([k,l,c])=>{const rows=MRS.filter(m=>m.s===k);
+return `<div class="col"><h4><span class="sw" style="background:${c}"></span>${esc(l)}<span class="n">${rows.length}</span></h4>${rows.map(card).join("")}</div>`}).join("");
+
+const GAPS=[
+["See open MRs from watched projects","ok","Yes","Keep"],
+["See merged and closed MRs","no","No","Phase 1: last 30 days"],
+["Assignee, reviewers, created date, days open","no","No","Phase 1 data, shown from Phase 2"],
+["Know if an MR is ready to merge","part","Partly: verdict + Warden's local CI","Phase 2: one checklist and a stage chip"],
+["New commits since Warden's review","no","Stored, not shown","Phase 2: flag + re-review button"],
+["GitLab/GitHub pipeline status, retry a job","part","Only Warden's local CI run","Phase 1 data, Phase 3 retry"],
+["Read human comment threads","no","Read for Claude only","Phase 2: Conversation tab"],
+["Reply, comment, resolve threads","part","Warden's own findings only","Phase 3"],
+["Approve / request changes yourself","part","Via MR status after posting","Phase 3: Approve button"],
+["Assign, add reviewers, edit labels","no","No","Phase 3"],
+["Mark draft / ready, close, reopen, rebase","no","No","Phase 3"],
+["Merge (squash, delete branch, when pipeline passes)","no","No","Phase 3"],
+["Commits and the full MR diff","part","Diff of a review run only","Phase 2"],
+["Board by stage","no","No","Phase 4"],
+["Timeline of MR lifetime","no","No","Phase 5"],
+["Who has what, for how long","no","No","Phase 5"],
+["Know when it's your turn","no","No","Phase 6: Waiting on me + notifications"],
+["Create or edit an MR","no","No","Later, after Phase 6"]];
+document.getElementById("gapRows").innerHTML=GAPS.map(([t,c,now,plan])=>`<tr><td>${esc(t)}</td><td class="${c}">${esc(now)}</td><td>${esc(plan)}</td></tr>`).join("");
+
+const SC={w:"var(--grey)",r:"var(--accent)",c:"var(--orange)",a:"#5b7fe0",g:"var(--green)"};
+const TL=[
+{n:"!428 cron to queues",open:9,seg:[["w",9]],mk:[1]},
+{n:"!417 tax rounding",open:8,seg:[["w",2],["r",2],["c",4]],mk:[3,6]},
+{n:"!419 dark mode settings",open:7,seg:[["w",7]],mk:[]},
+{n:"!412 webhook retries",open:6,seg:[["r",1],["c",2],["r",1],["a",2]],mk:[2,4,5]},
+{n:"!409 Rust 1.84",open:3,end:2,seg:[["r",1],["g",1]],mk:[0]},
+{n:"!422 auth library",open:5,seg:[["w",3],["c",2]],mk:[4]},
+{n:"!420 pricing copy",open:4,seg:[["r",2],["a",1],["g",1]],mk:[1]},
+{n:"!425 login rate-limit",open:3,seg:[["w",3]],mk:[]},
+{n:"!426 events index",open:2,seg:[["r",1],["g",1]],mk:[]}];
+const DAYS=14;
+const tk=[];for(let d=DAYS;d>=0;d-=2)tk.push(`<span style="left:${(DAYS-d)/DAYS*100}%">${d?`-${d}d`:"now"}</span>`);
+document.getElementById("ticks").innerHTML=tk.join("");
+document.getElementById("tlRows").innerHTML=TL.map(r=>{
+const end=r.end||0;const len=r.seg.reduce((a,s)=>a+s[1],0);const left=(DAYS-r.open)/DAYS*100;const w=len/DAYS*100;
+const segs=r.seg.map(([k,d])=>`<i style="width:${d/len*100}%;background:${SC[k]}"></i>`).join("");
+const mks=r.mk.map(d=>`<span class="mk" style="left:${(DAYS-r.open+d+.5)/DAYS*100}%"></span>`).join("");
+return `<div class="tlr"><span class="nm mono">${esc(r.n)}</span><div class="track"><span class="bar2" style="left:${left}%;width:${w}%">${segs}</span>${mks}<span class="today" style="left:calc(100% - 2px)"></span></div><span class="age${r.open>6&&!r.end?" hot":""}">${r.end?"merged":r.open+"d"}</span></div>`}).join("");
+document.getElementById("legend").innerHTML=[["w","Waiting for review"],["r","In review"],["c","Changes requested"],["a","Approved, blocked"],["g","Ready / merged"]].map(([k,l])=>`<span><i style="background:${SC[k]}"></i>${l}</span>`).join("")+`<span><i style="background:var(--fg);opacity:.55;width:2px;height:12px"></i>Push or review</span>`;
+
+const PPL=[["Ravi",2,1,"1 (!419)","4d","2.1d"],["Meera",2,1,"1 (!425)","1d","1.4d"],["Tom",2,1,"1 (!430)","2d","3.0d"],["Asha",2,1,"0","—","1.8d"],["Lena",2,1,"0","—","2.6d"]];
+document.getElementById("pplRows").innerHTML=PPL.map(([n,a,b,c,d,e])=>`<tr><td><span class="row">${av(n)}${esc(n)}</span></td><td>${a}</td><td>${b}</td><td>${esc(c)}</td><td style="white-space:nowrap">${esc(d)}</td><td style="white-space:nowrap">${esc(e)}</td></tr>`).join("");
+
+const PH=[
+["1","Data foundation","~1 week",["Add assignees, reviewers, created/merged/closed dates, approvals, merge status, conflicts, forge pipeline status and unresolved thread count to the MR model (GitLab and GitHub)","Sync merged and closed MRs for the last 30 days","New mr_events table: stage changes, pushes, reviews, approvals; backfilled from forge events","Stage function with tests for every rule","Poll only changed MRs to stay inside rate limits"],"No screen changes; existing tests plus new forge mocks pass."],
+["2","MR page and ready signal","~1 week",["Mockup first","MR page: merge checklist, Conversation, Changes, Commits, Pipeline, Warden review and Timeline tabs","Inbox rows get a stage chip, days open, Waiting on, and a new-commits-since-review flag","Read-only: nothing writes to the forge yet"],"You can answer \"ready to merge?\" without opening GitLab."],
+["3","Actions","~1.5 weeks",["Comment, reply, resolve and unresolve threads","Approve, unapprove, request changes","Assign, add or remove reviewers, edit labels","Draft or ready, close, reopen, rebase, retry pipeline","Merge with squash, delete branch, and merge when pipeline succeeds","Confirm dialogs, the pause switch and audit log on every write"],"Daily MR work done end to end from Warden."],
+["4","Board","~1 week",["Mockup first","Six stage columns with filters: project, assignee, author, label, Mine, Waiting on me","Safe drag moves only (see decision 1)","Keyboard: arrows to move, Enter to open, A to approve, M to merge"],"Team's MRs at a glance."],
+["5","Timeline and People","~1 week",["Mockup first","Timeline over 7, 14 or 30 days, grouped by MR, person or project","People table with load, oldest wait and time-to-merge","Idle and stuck flags, with the limits set in Settings"],"See where MRs stall and who is overloaded."],
+["6","Your turn","~0.5 week",["Waiting on me view and dock badge count","macOS notifications: review requested, changes requested on your MR, CI failed, ready to merge","Command palette actions for every MR action"],"Warden tells you when to act."]];
+document.getElementById("phaseEl").innerHTML=PH.map(([n,t,sz,items,done])=>`<div class="ph"><h3>Phase ${n}: ${esc(t)} <span class="sz">${esc(sz)}</span></h3><ul>${items.map(i=>`<li>${esc(i)}</li>`).join("")}</ul><p class="done">Done when: ${esc(done)}</p></div>`).join("");
+}
+</script>
+</body>
+</html>

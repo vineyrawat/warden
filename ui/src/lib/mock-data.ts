@@ -17,6 +17,32 @@ import type { RuleConfig } from "@/bindings/RuleConfig";
 import type { ToolStatus } from "@/bindings/ToolStatus";
 import type { WardenConfig } from "@/bindings/WardenConfig";
 
+/** MR workspace fields (people, merge readiness, stage) for mock MRs; spread before overrides. */
+export const MR_WORKSPACE_DEFAULTS: Pick<
+  MergeRequest,
+  | "assignees" | "reviewers" | "created_at" | "merged_at" | "closed_at" | "merged_by" | "approved_by"
+  | "approvals_required" | "approvals_left" | "merge_status" | "has_conflicts" | "unresolved_threads"
+  | "pipeline" | "notes_count" | "stage" | "stage_since" | "details_synced_at"
+> = {
+  assignees: [],
+  reviewers: [],
+  created_at: "",
+  merged_at: null,
+  closed_at: null,
+  merged_by: null,
+  approved_by: [],
+  approvals_required: 0,
+  approvals_left: 0,
+  merge_status: "",
+  has_conflicts: null,
+  unresolved_threads: null,
+  pipeline: null,
+  notes_count: 0,
+  stage: "needs_review",
+  stage_since: null,
+  details_synced_at: null,
+};
+
 // ---- diff builders ---------------------------------------------------------------------------
 
 /**
@@ -161,6 +187,8 @@ function historyData(now: number): { mrs: MergeRequest[]; runs: ReviewRun[]; fin
   ];
   const remote: Record<number, string> = { 1: "entries/entries_crm", 2: "entries/entries_platform", 3: "entries/entries_desk" };
   const mrs: MergeRequest[] = mrDefs.map(([id, project_id, iid, title, source_branch, additions, deletions]) => ({
+    ...MR_WORKSPACE_DEFAULTS,
+    stage: "merged",
     id,
     project_id,
     iid,
@@ -560,6 +588,7 @@ export function createSeed(now: number = Date.now()): Seed {
   ];
 
   const mr = (m: Partial<MergeRequest> & Pick<MergeRequest, "id" | "project_id" | "iid" | "title">, shas: { base: string; start: string; head: string }): MergeRequest => ({
+    ...MR_WORKSPACE_DEFAULTS,
     description: "",
     author: "vinay",
     source_branch: "",

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, WardenError};
 use crate::types::{
-    DiffPosition, ForgeKind, MergeRequest, MrReviewStatus, Project, RemoteProjectInfo,
+    DiffPosition, ForgeEvent, ForgeKind, MergeRequest, MrReviewStatus, Project, RemoteProjectInfo,
 };
 
 pub use github::GithubProvider;
@@ -77,6 +77,25 @@ pub trait ForgeProvider: Send + Sync {
     /// Open MRs; fills base/start/head shas from diff_refs.
     async fn list_open_mrs(&self, project: &Project) -> Result<Vec<MergeRequest>>;
     async fn get_mr(&self, project: &Project, iid: u64) -> Result<MergeRequest>;
+    /// Merged and closed MRs updated at or after `updated_after` (RFC 3339), any target branch,
+    /// from the list endpoint only (no per-MR calls). Default: none.
+    async fn list_closed_mrs(
+        &self,
+        _project: &Project,
+        _updated_after: &str,
+    ) -> Result<Vec<MergeRequest>> {
+        Ok(Vec::new())
+    }
+    /// Fills in what the list calls lack (reviewer states, approvals, unresolved threads, and on
+    /// GitHub the checks, merge state and conflicts) and returns the MR's activity, oldest first.
+    /// A few calls per MR, so the sync only runs it for MRs that changed. Default: nothing.
+    async fn enrich_mr(
+        &self,
+        _project: &Project,
+        _mr: &mut MergeRequest,
+    ) -> Result<Vec<ForgeEvent>> {
+        Ok(Vec::new())
+    }
     async fn list_discussions(&self, project: &Project, iid: u64) -> Result<Vec<ForgeDiscussion>>;
     /// Returns the note/discussion id.
     async fn post_line_note(

@@ -117,6 +117,7 @@ pub fn sample_mr() -> MergeRequest {
         deletions: 1,
         state: "opened".into(),
         updated_at: "2026-11-25T10:00:00Z".into(),
+        ..Default::default()
     }
 }
 

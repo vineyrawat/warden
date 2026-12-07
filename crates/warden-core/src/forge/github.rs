@@ -15,10 +15,13 @@ use octocrab::Octocrab;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::gitlab::encode_component;
+use super::gitlab::{encode_component, excerpt, lifecycle_events};
 use super::{truncate_msg, ForgeDiscussion, ForgeNote, ForgeProvider};
 use crate::error::{Result, WardenError};
-use crate::types::{DiffPosition, MergeRequest, MrReviewStatus, Project, RemoteProjectInfo};
+use crate::types::{
+    DiffPosition, ForgeEvent, ForgePipeline, MergeRequest, MrEventKind, MrReviewStatus, MrReviewer,
+    PipelineStatus, Project, RemoteProjectInfo, ReviewerState,
+};
 
 const PER_PAGE: u32 = 100;
 const MAX_PAGES: u32 = 50;
@@ -240,6 +243,93 @@ impl ForgeProvider for GithubProvider {
         let route = format!("{}/pulls/{iid}", Self::repo_route(project)?);
         let pr: GhPull = self.get(&route, None).await?;
         Ok(pr.into_model(project.id))
+    }
+
+    /// Closed PRs (merged or not), newest update first, until one is older than `updated_after`.
+    async fn list_closed_mrs(
+        &self,
+        project: &Project,
+        updated_after: &str,
+    ) -> Result<Vec<MergeRequest>> {
+        let route = format!("{}/pulls", Self::repo_route(project)?);
+        let since = crate::db::normalize_ts(updated_after);
+        let mut out = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let q = [
+                ("state", "closed".to_string()),
+                ("sort", "updated".to_string()),
+                ("direction", "desc".to_string()),
+                ("per_page", PER_PAGE.to_string()),
+                ("page", page.to_string()),
+            ];
+            let prs: Vec<GhPull> = self.get(&route, Some(&q)).await?;
+            let n = prs.len();
+            let mut older = false;
+            for pr in prs {
+                let updated = crate::db::normalize_ts(pr.updated_at.as_deref().unwrap_or(""));
+                if updated < since {
+                    older = true;
+                    break;
+                }
+                out.push(pr.into_model(project.id));
+            }
+            if older || n < PER_PAGE as usize {
+                break;
+            }
+        }
+        out.sort_by_key(|m| m.iid);
+        Ok(out)
+    }
+
+    /// Single PR (merge state, conflicts) + reviews + checks on the head + issue timeline.
+    /// GitHub REST can't tell which review threads are resolved, so `unresolved_threads` stays `None`.
+    async fn enrich_mr(&self, project: &Project, mr: &mut MergeRequest) -> Result<Vec<ForgeEvent>> {
+        let repo = Self::repo_route(project)?;
+        let iid = mr.iid;
+        let pr: GhPull = self.get(&format!("{repo}/pulls/{iid}"), None).await?;
+        mr.merge_status = pr.mergeable_state.clone().unwrap_or_default();
+        mr.has_conflicts = match (pr.mergeable, pr.mergeable_state.as_deref()) {
+            (_, Some("dirty")) => Some(true),
+            (Some(m), _) => Some(!m),
+            _ => None,
+        };
+        if mr.merged_by.is_none() {
+            mr.merged_by = pr.merged_by.as_ref().map(|u| u.login.clone());
+        }
+        if pr.additions.unwrap_or(0) + pr.deletions.unwrap_or(0) > 0 {
+            mr.additions = pr.additions.unwrap_or(0);
+            mr.deletions = pr.deletions.unwrap_or(0);
+        }
+
+        let reviews: Vec<GhReview> = self
+            .get_all(&format!("{repo}/pulls/{iid}/reviews"), &[])
+            .await?;
+        apply_reviews(mr, &reviews);
+
+        if !mr.head_sha.is_empty() {
+            let sha = encode_component(&mr.head_sha);
+            let runs: GhCheckRuns = self
+                .get(
+                    &format!("{repo}/commits/{sha}/check-runs"),
+                    Some(&[("per_page", "100".to_string())]),
+                )
+                .await
+                .unwrap_or_default();
+            let status: GhCombinedStatus = self
+                .get(&format!("{repo}/commits/{sha}/status"), None)
+                .await
+                .unwrap_or_default();
+            mr.pipeline = checks_pipeline(&runs, &status).map(|st| ForgePipeline {
+                status: st,
+                sha: mr.head_sha.clone(),
+                web_url: format!("{}/checks", mr.web_url),
+            });
+        }
+
+        let timeline: Vec<serde_json::Value> = self
+            .get_all(&format!("{repo}/issues/{iid}/timeline"), &[])
+            .await?;
+        Ok(github_events(mr, &timeline, &reviews))
     }
 
     /// Review comments grouped into threads (root comment id = discussion id), followed by
@@ -573,6 +663,23 @@ struct GhPull {
     additions: Option<u32>,
     #[serde(default)]
     deletions: Option<u32>,
+    #[serde(default)]
+    assignees: Vec<GhUser>,
+    /// Reviewers still asked to review (GitHub drops them once they review).
+    #[serde(default)]
+    requested_reviewers: Vec<GhUser>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    closed_at: Option<String>,
+    /// Single-PR endpoint only.
+    #[serde(default)]
+    merged_by: Option<GhUser>,
+    #[serde(default)]
+    mergeable: Option<bool>,
+    /// `clean`, `blocked`, `behind`, `dirty`, `unstable`, `has_hooks`, `draft`, `unknown`.
+    #[serde(default)]
+    mergeable_state: Option<String>,
 }
 
 impl GhPull {
@@ -606,8 +713,282 @@ impl GhPull {
             deletions: self.deletions.unwrap_or(0),
             state,
             updated_at: self.updated_at.unwrap_or_default(),
+            assignees: self.assignees.into_iter().map(|u| u.login).collect(),
+            reviewers: self
+                .requested_reviewers
+                .into_iter()
+                .map(|u| MrReviewer {
+                    username: u.login,
+                    state: ReviewerState::Pending,
+                })
+                .collect(),
+            created_at: self.created_at.unwrap_or_default(),
+            merged_at: self.merged_at,
+            closed_at: self.closed_at,
+            merged_by: self.merged_by.map(|u| u.login),
+            ..Default::default()
         }
     }
+}
+
+#[derive(Debug, Deserialize)]
+struct GhReview {
+    #[serde(default)]
+    id: u64,
+    #[serde(default)]
+    user: Option<GhUser>,
+    /// `APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`, `DISMISSED`, `PENDING`.
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    submitted_at: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct GhCheckRuns {
+    #[serde(default)]
+    check_runs: Vec<GhCheckRun>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct GhCheckRun {
+    /// `queued`, `in_progress`, `completed`, ...
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    conclusion: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct GhCombinedStatus {
+    /// `failure`, `pending`, `success`.
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    total_count: u32,
+}
+
+/// Latest decisive review per person wins; people asked again (back in `requested_reviewers`) are pending.
+fn apply_reviews(mr: &mut MergeRequest, reviews: &[GhReview]) {
+    let requested: Vec<String> = mr.reviewers.iter().map(|r| r.username.clone()).collect();
+    let mut states: Vec<(String, ReviewerState)> = Vec::new();
+    for r in reviews {
+        let Some(login) = r.user.as_ref().map(|u| u.login.clone()) else {
+            continue;
+        };
+        let next = match r.state.as_str() {
+            "APPROVED" => Some(ReviewerState::Approved),
+            "CHANGES_REQUESTED" => Some(ReviewerState::ChangesRequested),
+            "DISMISSED" => Some(ReviewerState::Commented),
+            "COMMENTED" => None,
+            _ => continue,
+        };
+        match states.iter_mut().find(|(u, _)| *u == login) {
+            Some((_, s)) => {
+                if let Some(n) = next {
+                    *s = n;
+                }
+            }
+            None => states.push((login, next.unwrap_or(ReviewerState::Commented))),
+        }
+    }
+    for (login, state) in states {
+        let state = if requested.contains(&login) {
+            ReviewerState::Pending
+        } else {
+            state
+        };
+        match mr.reviewers.iter_mut().find(|x| x.username == login) {
+            Some(x) => x.state = state,
+            None => mr.reviewers.push(MrReviewer {
+                username: login,
+                state,
+            }),
+        }
+    }
+    mr.approved_by = mr
+        .reviewers
+        .iter()
+        .filter(|r| r.state == ReviewerState::Approved)
+        .map(|r| r.username.clone())
+        .collect();
+    mr.approvals_required = 0;
+    mr.approvals_left = 0;
+}
+
+/// Check runs + commit statuses folded into one status; `None` when the head has neither.
+fn checks_pipeline(runs: &GhCheckRuns, status: &GhCombinedStatus) -> Option<PipelineStatus> {
+    let mut failed = false;
+    let mut active = false;
+    let mut canceled = false;
+    let mut any = false;
+    for r in &runs.check_runs {
+        any = true;
+        if r.status != "completed" {
+            active = true;
+            continue;
+        }
+        match r.conclusion.as_deref().unwrap_or("") {
+            "failure" | "timed_out" | "action_required" | "startup_failure" => failed = true,
+            "cancelled" => canceled = true,
+            _ => {}
+        }
+    }
+    if status.total_count > 0 {
+        any = true;
+        match status.state.as_str() {
+            "failure" | "error" => failed = true,
+            "pending" => active = true,
+            _ => {}
+        }
+    }
+    if !any {
+        return None;
+    }
+    Some(if failed {
+        PipelineStatus::Failed
+    } else if active {
+        PipelineStatus::Running
+    } else if canceled {
+        PipelineStatus::Canceled
+    } else {
+        PipelineStatus::Success
+    })
+}
+
+fn login_at(v: &serde_json::Value, keys: &[&str]) -> String {
+    keys.iter()
+        .find_map(|k| {
+            v.get(*k)
+                .and_then(|u| u.get("login"))
+                .and_then(|l| l.as_str())
+        })
+        .unwrap_or("")
+        .to_string()
+}
+
+fn str_at<'a>(v: &'a serde_json::Value, path: &[&str]) -> Option<&'a str> {
+    let mut cur = v;
+    for p in path {
+        cur = cur.get(*p)?;
+    }
+    cur.as_str()
+}
+
+/// Timeline items as events. Reviews come from `/reviews` (stable ids, submitted_at); merge and
+/// close from the PR's own dates.
+fn github_events(
+    mr: &MergeRequest,
+    timeline: &[serde_json::Value],
+    reviews: &[GhReview],
+) -> Vec<ForgeEvent> {
+    let mut out = lifecycle_events(mr);
+    for r in reviews {
+        let kind = match r.state.as_str() {
+            "APPROVED" => MrEventKind::Approved,
+            "CHANGES_REQUESTED" => MrEventKind::ChangesRequested,
+            "COMMENTED" => MrEventKind::Reviewed,
+            _ => continue,
+        };
+        let Some(at) = r.submitted_at.clone() else {
+            continue;
+        };
+        out.push(ForgeEvent {
+            key: format!("review:{}", r.id),
+            kind,
+            actor: r.user.as_ref().map(|u| u.login.clone()).unwrap_or_default(),
+            at,
+            detail: String::new(),
+        });
+    }
+    for (i, v) in timeline.iter().enumerate() {
+        let event = str_at(v, &["event"]).unwrap_or("");
+        let id = v
+            .get("id")
+            .and_then(|x| x.as_u64())
+            .map(|x| x.to_string())
+            .unwrap_or_else(|| i.to_string());
+        let at = str_at(v, &["created_at"]).unwrap_or("").to_string();
+        let actor = login_at(v, &["actor", "user"]);
+        let (kind, key, at, actor, detail) = match event {
+            "committed" => {
+                let sha = str_at(v, &["sha"]).unwrap_or("");
+                let at = str_at(v, &["committer", "date"]).unwrap_or("").to_string();
+                let who = str_at(v, &["author", "name"]).unwrap_or("").to_string();
+                let msg = str_at(v, &["message"]).map(excerpt).unwrap_or_default();
+                (MrEventKind::Pushed, format!("commit:{sha}"), at, who, msg)
+            }
+            "head_ref_force_pushed" => (
+                MrEventKind::Pushed,
+                format!("tl:{id}"),
+                at,
+                actor,
+                "force-pushed".into(),
+            ),
+            "review_requested" => {
+                let who = login_at(v, &["requested_reviewer"]);
+                let who = if who.is_empty() {
+                    str_at(v, &["requested_team", "name"])
+                        .unwrap_or("")
+                        .to_string()
+                } else {
+                    who
+                };
+                (
+                    MrEventKind::ReviewRequested,
+                    format!("tl:{id}"),
+                    at,
+                    actor,
+                    who,
+                )
+            }
+            "assigned" => (
+                MrEventKind::Assigned,
+                format!("tl:{id}"),
+                at,
+                actor,
+                login_at(v, &["assignee"]),
+            ),
+            "ready_for_review" => (
+                MrEventKind::MarkedReady,
+                format!("tl:{id}"),
+                at,
+                actor,
+                String::new(),
+            ),
+            "convert_to_draft" => (
+                MrEventKind::MarkedDraft,
+                format!("tl:{id}"),
+                at,
+                actor,
+                String::new(),
+            ),
+            "reopened" => (
+                MrEventKind::Reopened,
+                format!("tl:{id}"),
+                at,
+                actor,
+                String::new(),
+            ),
+            "commented" => {
+                let body = str_at(v, &["body"]).map(excerpt).unwrap_or_default();
+                (MrEventKind::Commented, format!("tl:{id}"), at, actor, body)
+            }
+            _ => continue,
+        };
+        if at.is_empty() {
+            continue;
+        }
+        out.push(ForgeEvent {
+            key,
+            kind,
+            actor,
+            at,
+            detail,
+        });
+    }
+    out.sort_by(|a, b| a.at.cmp(&b.at));
+    out
 }
 
 #[derive(Debug, Deserialize)]

@@ -392,6 +392,8 @@ impl Pipeline {
             deletions: 0,
             state: "opened".into(),
             updated_at: now_ts(),
+            created_at: now_ts(),
+            ..Default::default()
         };
         let mr_id = self.db.upsert_mr(&mr).await?;
         let settings = self.db.get_settings().await?;
@@ -1467,7 +1469,14 @@ disables rules, widens ignore_paths, enables auto-posting, adds CI commands or a
         }
         let poster = Poster::new(self.events.clone()).with_posting(cfg.posting.clone());
         poster
-            .apply_mr_status(&self.db, provider.as_ref(), &project, &mr, &run, &cfg.posting)
+            .apply_mr_status(
+                &self.db,
+                provider.as_ref(),
+                &project,
+                &mr,
+                &run,
+                &cfg.posting,
+            )
             .await
             .ok_or_else(|| WardenError::Other("could not read the run's findings".into()))
     }

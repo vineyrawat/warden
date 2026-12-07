@@ -27,6 +27,7 @@ async fn migrations_apply() {
         "findings",
         "ci_jobs",
         "audit_events",
+        "mr_events",
     ] {
         assert!(names.iter().any(|n| n == t), "missing table {t}: {names:?}");
     }
