@@ -1,5 +1,5 @@
 // ⌘K command palette: jump to an MR, start or re-run a review, post approved notes, pause posting,
-// poll, open Settings panes and a project's guardrails. Searches data already loaded by the hooks.
+// poll, open Settings panes and a project's guardrails, approve / merge an MR (asked on its MR page). Searches data already loaded by the hooks.
 import { useEffect, useMemo, useState } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { useQueryClient } from "@tanstack/react-query";
@@ -12,7 +12,9 @@ import { isRunActive } from "@/lib/format";
 import { SETTINGS_PANES, useNav, type Route, type SettingsPane } from "@/lib/nav";
 import { qk, useMrs, usePollNow, usePostFindings, useProjects, useSetPostingPaused, useStartReview, useUsage } from "@/lib/queries";
 import { cn } from "@/lib/utils";
+import type { MrAction } from "@/bindings/MrAction";
 import type { MrRow } from "@/bindings/MrRow";
+import { queueMrAction } from "@/components/mr/actions";
 import type { Project } from "@/bindings/Project";
 
 // ---- pure search -----------------------------------------------------------------------------
@@ -153,6 +155,8 @@ type BuildDeps = {
   postApproved: (mr: MrRow) => void;
   setPaused: (p: boolean) => void;
   pollNow: () => void;
+  /** Opens the MR page and asks there (confirm / merge dialog). */
+  mrAction: (mrId: number, action: MrAction) => void;
 };
 
 function buildCommands(d: BuildDeps): Command[] {
@@ -168,8 +172,29 @@ function buildCommands(d: BuildDeps): Command[] {
       label: m.title,
       hint: m.project_name,
       keywords,
-      run: () => d.navigate(run ? { screen: "review", runId: run.id } : { screen: "inbox", mrId: m.id }),
+      run: () => d.navigate(m.project_id !== 0 ? { screen: "mr", mrId: m.id } : run ? { screen: "review", runId: run.id } : { screen: "inbox", mrId: m.id }),
     });
+    const stage = m.stage_info?.stage;
+    if (m.project_id !== 0 && m.state === "opened" && !m.draft && !m.mine && (stage === "needs_review" || stage === "changes_requested"))
+      out.push({
+        id: `approve-${m.id}`,
+        group: "actions",
+        label: `Approve !${m.iid}`,
+        hint: m.project_name,
+        keywords: `${m.title} ${m.project_name} lgtm`,
+        needsQuery: true,
+        run: () => d.mrAction(m.id, { type: "approve" }),
+      });
+    if (m.project_id !== 0 && m.state === "opened" && !m.draft && (stage === "approved" || stage === "ready"))
+      out.push({
+        id: `merge-${m.id}`,
+        group: "actions",
+        label: `Merge !${m.iid}…`,
+        hint: m.project_name,
+        keywords: `${m.title} ${m.project_name} ship`,
+        needsQuery: true,
+        run: () => d.mrAction(m.id, { type: "merge", squash: true, delete_branch: true, when_pipeline_succeeds: false }),
+      });
     if (run?.status === "awaiting_approval")
       out.push({
         id: `post-${m.id}`,
@@ -218,6 +243,10 @@ function buildCommands(d: BuildDeps): Command[] {
     });
   const go: [string, Route][] = [
     ["Inbox", { screen: "inbox" }],
+    ["Your turn", { screen: "turn" }],
+    ["Board", { screen: "board" }],
+    ["Timeline", { screen: "timeline" }],
+    ["People", { screen: "people" }],
     ["Approval queue", { screen: "queue" }],
     ["CI runs", { screen: "ci" }],
     ["History", { screen: "history" }],
@@ -266,6 +295,10 @@ function PaletteBody() {
         paused,
         navigate,
         startReview: (id) => start.mutate(id),
+        mrAction: (mrId, action) => {
+          queueMrAction(mrId, action);
+          navigate({ screen: "mr", mrId });
+        },
         postApproved: async (m) => {
           const runId = m.latest_run!.id;
           try {

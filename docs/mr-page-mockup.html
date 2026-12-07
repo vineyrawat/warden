@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Warden MR Page Mockup</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+/* VOICE work: a screen mockup for the person approving Phase 2
+   IDEA Warden's own window, clickable, so the mockup is the thing itself
+   PICTURE the app window: Inbox with stage chips, and the MR page with every tab
+   COLOUR Warden's tokens (ui/src/index.css), light and dark
+   TYPE IBM Plex Sans + Plex Mono, as in the app
+   LAYOUT short title + questions, then the window full width; window scrolls sideways under 900px */
+:root{color-scheme:light dark;
+--bg:light-dark(#f5f6f8,#0f1218);--surface:light-dark(#fff,#161a22);--surface-2:light-dark(#eef1f5,#1d222c);
+--fg:light-dark(#151a23,#e5e8ee);--muted:light-dark(#5b6474,#939cab);--line:light-dark(#dde2ea,#2a303b);
+--brand:light-dark(#2f5bd3,#86a2f2);--brand-soft:light-dark(#e7edfc,#1c2540);
+--red:light-dark(#c2362c,#f07c72);--red-soft:light-dark(#fbe8e6,#3a1d1b);
+--orange:light-dark(#b8640f,#efa35b);--orange-soft:light-dark(#fbefe1,#37281a);
+--yellow:light-dark(#8f7300,#dcc255);--yellow-soft:light-dark(#f7f0d2,#322f1a);
+--green:light-dark(#1d8048,#62cf90);--green-soft:light-dark(#e2f3e9,#15301f);
+--grey:light-dark(#8a93a3,#6b7484);--grey-soft:light-dark(#eceff3,#232833);
+--code-bg:light-dark(#f2f4f7,#12161d);--add:light-dark(#e4f5ea,#143020);--del:light-dark(#fcebeb,#3a1b1d);--chrome:light-dark(#e7eaef,#20252f);
+--sans:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"IBM Plex Mono",ui-monospace,Menlo,monospace}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 var(--sans);overflow-x:clip}
+.wrap{max-width:1320px;margin:0 auto;padding:0 max(3vw,16px)}
+header.top{padding:32px 0 16px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,420px);gap:24px;align-items:end}
+h1{font-size:clamp(28px,3.6vw,40px);line-height:1.08;letter-spacing:-.02em;margin:0 0 10px}
+.lede{margin:0;max-width:64ch}
+.qs{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px 14px;font-size:14px}
+.qs b{display:block;margin-bottom:4px}
+.qs ol{margin:0;padding-left:18px}.qs li{margin:4px 0}
+.switch{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 12px}
+.switch button{font:500 14px var(--sans);min-height:36px;padding:0 14px;border-radius:6px;border:1px solid var(--line);background:var(--surface);color:var(--fg);cursor:pointer}
+.switch button[aria-pressed=true]{background:var(--brand);border-color:var(--brand);color:light-dark(#fff,#0f1218)}
+.note{font-size:13px;color:var(--muted)}
+.mono{font-family:var(--mono)}
+/* window */
+.frame{overflow-x:auto;border-radius:10px;border:1px solid var(--line);box-shadow:0 1px 2px rgb(0 0 0/.08)}
+.win{min-width:1080px;height:720px;display:grid;grid-template-rows:36px minmax(0,1fr);background:var(--bg);font-size:13px}
+.title{display:flex;align-items:center;gap:10px;padding:0 12px;background:var(--chrome);border-bottom:1px solid var(--line)}
+.dots{display:flex;gap:6px}.dots i{width:11px;height:11px;border-radius:50%;background:var(--line)}
+.body{display:grid;grid-template-columns:176px minmax(0,1fr);min-height:0}
+.side{border-right:1px solid var(--line);padding:8px;display:grid;align-content:start;gap:2px}
+.nav{display:flex;align-items:center;justify-content:space-between;padding:6px 8px;border-radius:6px;color:var(--muted)}
+.nav.on{background:var(--surface-2);color:var(--fg);font-weight:600}
+.main{display:grid;min-height:0}
+/* chips */
+.chip{display:inline-flex;align-items:center;gap:4px;padding:0 7px;height:19px;border-radius:999px;font-size:11.5px;font-weight:500;white-space:nowrap;background:var(--grey-soft);color:var(--muted)}
+.st-draft{background:var(--grey-soft);color:var(--muted)}
+.st-review{background:var(--brand-soft);color:var(--brand)}
+.st-changes{background:var(--orange-soft);color:var(--orange)}
+.st-approved{background:light-dark(#e3e9fb,#1f2a48);color:light-dark(#3b5bb5,#a9bcf5)}
+.st-ready{background:var(--green-soft);color:var(--green)}
+.c-red{background:var(--red-soft);color:var(--red)}.c-orange{background:var(--orange-soft);color:var(--orange)}.c-green{background:var(--green-soft);color:var(--green)}.c-yellow{background:var(--yellow-soft);color:var(--yellow)}
+.sev{font:600 10.5px var(--mono);padding:0 5px;border-radius:4px;height:17px;display:inline-flex;align-items:center}
+.dot{width:8px;height:8px;border-radius:50%;flex:none;display:inline-block}
+.btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:6px;border:1px solid var(--line);background:var(--surface);color:var(--fg);font:500 12.5px var(--sans);white-space:nowrap}
+.btn.pri{background:var(--brand);border-color:var(--brand);color:light-dark(#fff,#0f1218)}
+.av{width:20px;height:20px;border-radius:50%;display:inline-grid;place-items:center;font-size:9.5px;font-weight:600;color:#fff;flex:none}
+/* inbox */
+.inbox{display:grid;grid-template-columns:330px minmax(0,1fr);min-height:0}
+.list{border-right:1px solid var(--line);overflow:auto}
+.grp{position:sticky;top:0;background:var(--surface-2);border-bottom:1px solid var(--line);padding:5px 12px;font-size:11px;font-weight:600;color:var(--muted)}
+.row{display:grid;gap:3px;padding:9px 12px;border-bottom:1px solid var(--line);cursor:default}
+.row.sel{background:var(--brand-soft);box-shadow:inset 3px 0 0 var(--brand)}
+.r1{display:flex;align-items:center;gap:6px}
+.sp{flex:1}
+.meta{font:11.5px var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.meta b{color:var(--fg);font-weight:500}
+.new{font:500 11px var(--sans);color:var(--orange)}
+.prev{overflow:auto;padding:16px 20px;display:grid;align-content:start;gap:12px}
+.ph{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ph h2{font-size:17px;margin:0}
+/* readiness */
+.ready{border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+.ready h3{margin:0;padding:8px 12px;border-bottom:1px solid var(--line);font-size:12.5px;display:flex;gap:8px;align-items:center}
+.ck{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:8px;align-items:center;padding:6px 12px;border-bottom:1px solid var(--line)}
+.ck:last-child{border-bottom:0}
+.ic{width:16px;height:16px;border-radius:50%;display:grid;place-items:center;font-size:10px;font-weight:700;color:#fff}
+.ok{background:var(--green)}.bad{background:var(--red)}.wait{background:var(--orange)}.run{background:var(--brand)}
+.ck a{color:var(--brand);text-decoration:none;font-size:12px;cursor:pointer}
+.ck .why{color:var(--muted);font-size:12px}
+/* mr page */
+.mr{display:grid;grid-template-rows:auto auto minmax(0,1fr);min-height:0}
+.mrh{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.mrh h2{font-size:15px;margin:0}
+.tabs{display:flex;gap:2px;padding:0 12px;border-bottom:1px solid var(--line);overflow-x:auto}
+.tabs button{flex:none;font:500 13px var(--sans);color:var(--muted);background:none;border:0;padding:9px 10px;cursor:pointer;display:inline-flex;gap:6px;align-items:center}
+.tabs button[aria-selected=true]{color:var(--fg);box-shadow:inset 0 -2px 0 var(--brand)}
+.tabs .n{font:500 11px var(--mono);background:var(--surface-2);border-radius:4px;padding:0 5px}
+.mrb{display:grid;grid-template-columns:minmax(0,1fr) 260px;min-height:0}
+.pane{overflow:auto;padding:16px 20px;display:grid;align-content:start;gap:14px}
+.aside{border-left:1px solid var(--line);overflow:auto;padding:14px 16px;display:grid;align-content:start;gap:14px;font-size:12.5px}
+.aside dt{color:var(--muted);font-size:11.5px;margin-bottom:3px}
+.aside dd{margin:0;display:grid;gap:4px}
+.who{display:flex;align-items:center;gap:6px}
+.card{border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+.card>h3{margin:0;padding:8px 12px;border-bottom:1px solid var(--line);font-size:12.5px;display:flex;gap:8px;align-items:center}
+.card>.in{padding:10px 12px}
+.desc p{margin:0 0 6px;max-width:72ch}
+.code{font:12px/1.6 var(--mono);background:var(--code-bg);border-top:1px solid var(--line);border-bottom:1px solid var(--line);overflow-x:auto;white-space:pre}
+.code .a{background:var(--add)}.code .d{background:var(--del)}.code span{display:block;padding:0 12px}
+.note-b{padding:8px 12px;display:grid;gap:4px;border-top:1px solid var(--line)}
+.note-b:first-of-type{border-top:0}
+.nh{display:flex;align-items:center;gap:6px;font-size:12px}
+.nh .t{color:var(--muted)}
+.ro{font-size:12px;color:var(--muted);padding:8px 12px;border-top:1px dashed var(--line)}
+.flist{display:grid;grid-template-columns:220px minmax(0,1fr);gap:12px}
+.files{display:grid;align-content:start;border:1px solid var(--line);border-radius:8px;background:var(--surface);font:12px var(--mono)}
+.files div{padding:6px 10px;border-bottom:1px solid var(--line);display:flex;gap:6px}.files div:last-child{border:0}
+.files .on{background:var(--brand-soft)}
+.plus{color:var(--green)}.minus{color:var(--red)}
+table{border-collapse:collapse;width:100%;font-size:12.5px}
+td,th{padding:7px 10px;border-bottom:1px solid var(--line);text-align:left}
+th{font-weight:600;color:var(--muted);font-size:11.5px;background:var(--surface-2)}
+tr.newc td{background:color-mix(in srgb,var(--orange-soft) 60%,transparent)}
+.stages{display:flex;gap:10px;flex-wrap:wrap}
+.stg{border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-width:170px;background:var(--surface);display:grid;gap:5px}
+.stg b{font-size:12px}
+.job{display:flex;gap:6px;align-items:center;font:12px var(--mono)}
+.log{font:11.5px/1.55 var(--mono);background:var(--code-bg);padding:10px 12px;border-radius:6px;white-space:pre;overflow-x:auto;color:var(--muted)}
+.log .e{color:var(--red)}
+.tl{display:grid;gap:0;padding-left:4px}
+.ev{display:grid;grid-template-columns:86px 18px minmax(0,1fr);gap:10px;align-items:start;padding:6px 0;position:relative}
+.ev .tm{font:11.5px var(--mono);color:var(--muted);text-align:right;padding-top:1px}
+.ev .k{width:10px;height:10px;border-radius:50%;margin:4px 4px 0;background:var(--grey)}
+.ev.stage{padding:8px 0}
+.ev.stage .txt{font-weight:600}
+.gap{font-size:11.5px;color:var(--orange);padding:0 0 0 114px}
+.fnd{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;align-items:center;padding:7px 12px;border-top:1px solid var(--line)}
+@media(max-width:900px){header.top{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header class="top">
+<div>
+<h1>Phase 2 mockup: MR page and stage in the Inbox</h1>
+<p class="lede">Click through the window below. Inbox rows get a stage chip, days open, who it's waiting on, and a flag for commits Warden hasn't reviewed. The preview gets a merge checklist. Double-click opens a new MR page that covers what you'd go to GitLab for. Everything here is read-only; the action buttons come in Phase 3.</p>
+</div>
+<div class="qs"><b>Three choices to confirm</b>
+<ol>
+<li>Double-click opens the <b>MR page</b>, and today's review screen becomes its <i>Warden review</i> tab (opened first when findings wait on you).</li>
+<li>Inbox keeps its groups (<i>Needs you, Reviewing, Done, Skipped</i>) and adds the stage chip, rather than grouping by stage. The board in Phase 4 groups by stage.</li>
+<li>The row's CI dot shows <b>GitLab/GitHub's pipeline</b>, falling back to Warden's local CI run when the forge has none.</li>
+</ol></div>
+</header>
+
+<div class="switch" role="group" aria-label="Screen">
+<button type="button" data-view="inbox" aria-pressed="true">Inbox</button>
+<button type="button" data-view="mr" aria-pressed="false">MR page</button>
+</div>
+
+<div class="frame">
+<div class="win">
+<div class="title"><span class="dots"><i></i><i></i><i></i></span><b>Warden</b><span class="sp"></span><span class="note">gitlab · @you</span></div>
+<div class="body">
+<nav class="side" aria-label="App sections">
+<div class="nav on">Inbox <span class="mono">6</span></div><div class="nav">Approval queue <span class="mono">4</span></div><div class="nav">CI runs</div><div class="nav">History</div><div class="nav">Settings</div>
+</nav>
+<div class="main" id="main"></div>
+</div>
+</div>
+</div>
+<p class="note">Sample MRs, people and code throughout. Data for Conversation, Changes, Commits and Pipeline is fetched from the forge when the page opens; stage, people, checklist and activity come from the Phase 1 sync.</p>
+<p class="note" style="margin-bottom:48px">Source: <span class="mono">warden/docs/mr-page-mockup.html</span></p>
+</div>
+
+<script>
+{
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const P={Ravi:"#2f5bd3",Meera:"#1d8048",Tom:"#b8640f",Asha:"#8a3fb8",Lena:"#c2362c",You:"#5b6474"};
+const av=n=>`<span class="av" style="background:${P[n]||"#5b6474"}">${esc(n.slice(0,2))}</span>`;
+const ST={draft:["Draft","st-draft"],review:["Needs review","st-review"],changes:["Changes requested","st-changes"],approved:["Approved","st-approved"],ready:["Ready to merge","st-ready"]};
+const stage=k=>`<span class="chip ${ST[k][1]}">${ST[k][0]}</span>`;
+const CI={pass:["var(--green)","Pipeline passed"],fail:["var(--red)","Pipeline failed"],run:["var(--brand)","Pipeline running"],none:["var(--line)","No pipeline"]};
+const sevs=a=>a.map(([s,n])=>{const c={B:"c-red",M:"c-orange",m:"c-yellow"}[s];return `<span class="sev ${c}">${n}</span>`}).join("");
+
+const ROWS=[
+{g:"Needs you",iid:412,t:"Retry failed webhook deliveries",p:"api",a:"Ravi",st:"approved",open:"6d",w:["Ravi","1d"],ci:"fail",right:sevs([["M",1],["m",1]]),newc:2,sel:true},
+{g:"Needs you",iid:417,t:"Fix tax rounding on refunds",p:"billing",a:"Asha",st:"changes",open:"8d",w:["Asha","3d"],ci:"fail",right:sevs([["B",1]])},
+{g:"Needs you",iid:431,t:"Export invoices as CSV",p:"billing",a:"Asha",st:"review",open:"1d",w:["You","1d"],ci:"run",right:`<span class="chip">new</span>`},
+{g:"Reviewing",iid:430,t:"Paginate audit log endpoint",p:"api",a:"Meera",st:"review",open:"2d",w:["Tom","2d"],ci:"pass",right:`<span class="chip c-orange" style="background:var(--brand-soft);color:var(--brand)">14/30</span>`},
+{g:"Done",iid:426,t:"Add index on events.created_at",p:"api",a:"Meera",st:"ready",open:"2d",w:["Meera","4h"],ci:"pass",right:`<span class="chip c-green">clean</span>`},
+{g:"Skipped",iid:428,t:"Spike: move cron jobs to queues",p:"api",a:"Tom",st:"draft",open:"9d",w:["Tom","9d"],ci:"none",right:`<span class="chip">draft</span>`}];
+
+const rowHtml=r=>`<div class="row${r.sel?" sel":""}"><div class="r1"><span class="mono note">!${r.iid}</span>${stage(r.st)}<span class="sp"></span>${r.right}<span class="dot" style="background:${CI[r.ci][0]}" title="${CI[r.ci][1]}"></span></div>
+<b style="font-weight:600;font-size:12.5px">${esc(r.t)}</b>
+<span class="meta">${esc(r.p)} · ${esc(r.a)} · ${r.open} open · waiting on <b>${esc(r.w[0])}</b> ${r.w[1]}</span>
+${r.newc?`<span class="new">${r.newc} new commits since Warden's review</span>`:""}</div>`;
+
+const CHECKS=[
+["ok","2 of 2 approvals","Meera, Lena",""],
+["wait","Warden reviewed an older commit","2 commits since a91c3f2","Re-review runs automatically"],
+["bad","Pipeline failed","test:integration","pipeline"],
+["wait","1 unresolved thread","Meera on worker.rs:88","conversation"],
+["ok","No conflicts with main","",""],
+["bad","GitLab: ci_must_pass","GitLab's own merge check",""]];
+const checks=(link)=>`<div class="ready"><h3>Ready to merge? <span class="chip st-approved">Approved, 3 blockers</span><span class="sp"></span><span class="note">waiting on Ravi · 1d</span></h3>
+${CHECKS.map(([s,t,w,to])=>`<div class="ck"><span class="ic ${s}">${s==="ok"?"✓":s==="bad"?"!":"…"}</span><span>${esc(t)} <span class="why">${esc(w)}</span></span>${to&&link&&!to.includes(" ")?`<a data-go="${to}">Open</a>`:to.includes(" ")?`<span class="why">${esc(to)}</span>`:""}</div>`).join("")}</div>`;
+
+function inbox(){
+let last="",list="";
+for(const r of ROWS){if(r.g!==last){list+=`<div class="grp">${r.g.toUpperCase()} · ${ROWS.filter(x=>x.g===r.g).length}</div>`;last=r.g}list+=rowHtml(r)}
+return `<div class="inbox"><div class="list">${list}</div>
+<div class="prev">
+<div class="ph"><span class="mono note">!412</span><h2>Retry failed webhook deliveries</h2>${stage("approved")}<span class="sp"></span><button class="btn pri" type="button" data-view-go="mr">Open MR page</button></div>
+<div class="meta">api · Ravi · feat/webhook-retry → main · <span class="plus">+184</span> <span class="minus">−22</span> · 6 days open</div>
+${checks(false)}
+<div class="card"><h3>Warden review <span class="chip c-green">Approve</span><span class="sp"></span><span class="note">at a91c3f2 · 2 to decide</span></h3>
+<div class="fnd"><span class="sev c-orange">MAJOR</span><span>Retry loop has no upper bound on backoff <span class="note mono">worker.rs:88</span></span><span class="btn">Approve</span></div>
+<div class="fnd"><span class="sev c-yellow">MINOR</span><span>Log line includes the full payload <span class="note mono">worker.rs:131</span></span><span class="btn">Approve</span></div></div>
+<p class="note" style="margin:0">Changes from today: stage chip, checklist and "Open MR page". The Warden review card is today's preview, unchanged.</p>
+</div></div>`}
+
+const TABS=[["overview","Overview"],["conversation","Conversation","6"],["changes","Changes","4 files"],["commits","Commits","5"],["pipeline","Pipeline","failed"],["warden","Warden review","2"],["activity","Activity"]];
+let tab="overview";
+
+const T={};
+T.overview=()=>`${checks(true)}
+<div class="card desc"><h3>Description</h3><div class="in"><p>Failed webhook deliveries now retry with exponential backoff (30s, 2m, 10m, 1h), up to 8 attempts. After the last attempt the delivery is marked dead and shows in the admin log.</p><p class="note mono">Closes #388</p></div></div>
+<div class="card"><h3>Latest activity<span class="sp"></span><a class="note" data-go="activity" style="cursor:pointer;color:var(--brand)">All activity</a></h3>
+<div class="in" style="display:grid;gap:6px;font-size:12.5px">
+<div class="who">${av("Ravi")} Ravi pushed 2 commits <span class="note">· 1d ago</span></div>
+<div class="who">${av("Lena")} Lena approved <span class="note">· 2d ago</span></div>
+<div class="who">${av("Meera")} Meera commented on worker.rs:88 <span class="note">· 2d ago</span></div></div></div>`;
+T.conversation=()=>`<div class="card"><h3><span class="chip c-orange">Unresolved</span> worker.rs:88<span class="sp"></span><span class="note">2 comments</span></h3>
+<div class="code"><span>86      let mut delay = base_delay;</span><span>87      for attempt in 0..MAX_ATTEMPTS {</span><span class="a">88 +        delay = delay * 2;</span><span>89          sleep(delay).await;</span></div>
+<div class="note-b"><div class="nh">${av("Meera")}<b>Meera</b><span class="t">2d ago</span></div><div>Should this cap at 10 minutes? After 8 attempts it sleeps over an hour.</div></div>
+<div class="note-b"><div class="nh">${av("Ravi")}<b>Ravi</b><span class="t">1d ago</span></div><div>The last step is meant to be 1h, but agreed on a cap. Pushing a fix.</div></div>
+<div class="ro">Reply and Resolve arrive in Phase 3.</div></div>
+<div class="card"><h3><span class="chip">Warden</span> worker.rs:131 · Log line includes the full payload<span class="sp"></span><span class="chip c-green">Resolved</span></h3>
+<div class="note-b"><div class="nh"><span class="av" style="background:var(--brand)">W</span><b>warden-bot</b><span class="t">3d ago</span></div><div class="note">Posted from Warden's review. Collapsed because it's resolved.</div></div></div>
+<div class="card"><h3>General</h3>
+<div class="note-b"><div class="nh">${av("Lena")}<b>Lena</b><span class="t">2d ago</span></div><div>Looks good once the cap is in. Approved.</div></div>
+<div class="note-b"><div class="nh">${av("Tom")}<b>Tom</b><span class="t">3d ago</span></div><div>Do dead deliveries need an alert, or is the admin log enough for now?</div></div>
+<div class="ro">Comment box arrives in Phase 3.</div></div>`;
+T.changes=()=>`<div class="flist"><div class="files">
+<div class="on">worker.rs <span class="sp"></span><span class="plus">+96</span></div><div>retry.rs <span class="sp"></span><span class="plus">+61</span></div><div>admin_log.rs <span class="sp"></span><span class="plus">+20</span><span class="minus">−14</span></div><div>worker_test.rs <span class="sp"></span><span class="plus">+7</span><span class="minus">−8</span></div></div>
+<div class="card"><h3 class="mono">src/webhooks/worker.rs<span class="sp"></span><span class="note">full MR diff, all commits</span></h3>
+<div class="code" style="border-bottom:0"><span>84  pub async fn deliver(job: Job) -&gt; Result&lt;()&gt; {</span><span class="d">85 -    send(&amp;job).await</span><span class="a">85 +    let base_delay = Duration::from_secs(30);</span><span>86      let mut delay = base_delay;</span><span>87      for attempt in 0..MAX_ATTEMPTS {</span><span class="a">88 +        delay = delay * 2;</span><span class="a">89 +        sleep(delay).await;</span><span>90      }</span></div></div></div>`;
+T.commits=()=>`<div class="card"><table><thead><tr><th>Commit</th><th>Message</th><th>Author</th><th>When</th><th></th></tr></thead><tbody>
+<tr class="newc"><td class="mono">c41d8e0</td><td>Cap backoff at 10 minutes</td><td>Ravi</td><td>1d</td><td><span class="chip c-orange">not reviewed</span></td></tr>
+<tr class="newc"><td class="mono">7be2a19</td><td>Fix flaky retry test</td><td>Ravi</td><td>1d</td><td><span class="chip c-orange">not reviewed</span></td></tr>
+<tr><td class="mono">a91c3f2</td><td>Mark deliveries dead after 8 attempts</td><td>Ravi</td><td>3d</td><td><span class="chip c-green">Warden reviewed</span></td></tr>
+<tr><td class="mono">5f03c7d</td><td>Exponential backoff for webhook retries</td><td>Ravi</td><td>5d</td><td></td></tr>
+<tr><td class="mono">19aa4e2</td><td>Add delivery attempts table</td><td>Ravi</td><td>6d</td><td></td></tr></tbody></table></div>
+<p class="note" style="margin:0">Highlighted commits came after Warden's last review; Warden re-reviews them on the next poll.</p>`;
+T.pipeline=()=>`<div class="card"><h3>GitLab pipeline #9182 <span class="chip c-red">failed</span><span class="sp"></span><span class="note">on c41d8e0 · 6 min</span></h3><div class="in stages">
+<div class="stg"><b>build</b><span class="job"><span class="dot" style="background:var(--green)"></span>compile</span></div>
+<div class="stg"><b>test</b><span class="job"><span class="dot" style="background:var(--green)"></span>test:unit</span><span class="job"><span class="dot" style="background:var(--red)"></span>test:integration</span><span class="job"><span class="dot" style="background:var(--green)"></span>lint</span></div>
+<div class="stg"><b>deploy</b><span class="job"><span class="dot" style="background:var(--line)"></span>staging (skipped)</span></div></div></div>
+<div class="card"><h3 class="mono">test:integration · last lines</h3><div class="in"><div class="log">running 14 tests
+test retry::gives_up_after_eight_attempts ... ok
+test worker::caps_backoff_at_ten_minutes ... <span class="e">FAILED</span>
+<span class="e">assertion failed: delay &lt;= Duration::from_secs(600)  left: 640s</span>
+test result: <span class="e">FAILED</span>. 13 passed; 1 failed</div></div><div class="ro">Retry job arrives in Phase 3.</div></div>
+<div class="card"><h3>Warden local CI <span class="chip c-green">3 passed</span><span class="sp"></span><span class="note">on a91c3f2 · from today's CI tab</span></h3></div>`;
+T.warden=()=>`<div class="card"><h3>Warden review <span class="chip c-green">Approve</span><span class="sp"></span><span class="note">run #104 at a91c3f2 · 2 commits behind</span></h3>
+<div class="in note">This tab is today's review screen (Findings, Diff, CI, Summary) unchanged, moved inside the MR page.</div>
+<div class="fnd"><span class="sev c-orange">MAJOR</span><span>Retry loop has no upper bound on backoff <span class="note mono">worker.rs:88</span></span><span class="btn">Approve</span></div>
+<div class="fnd"><span class="sev c-yellow">MINOR</span><span>Log line includes the full payload <span class="note mono">worker.rs:131</span></span><span class="btn">Approve</span></div></div>`;
+const EV=[
+["Dec 1 09:12","Ravi","opened the MR",""],
+["Dec 1 09:12","","Needs review","stage"],
+["Dec 1 09:20","Ravi","requested review from Meera and Tom",""],
+["","","waited 1d 2h for the first review","gap"],
+["Dec 2 11:40","Meera","commented on worker.rs:88",""],
+["Dec 3 10:05","Lena","approved",""],
+["Dec 3 15:30","Meera","approved",""],
+["Dec 3 15:30","","Approved","stage"],
+["Dec 4 08:02","GitLab","pipeline failed on a91c3f2",""],
+["Dec 6 17:44","Ravi","pushed 2 commits",""],
+["Dec 6 17:52","GitLab","pipeline failed on c41d8e0",""],
+["","","waiting on Ravi for 1d (fix CI, answer thread)","gap"]];
+const evColor={stage:"var(--brand)"};
+T.activity=()=>`<div class="card"><h3>Activity<span class="sp"></span><span class="note">6 days open · first review after 1d 2h · 2 review rounds</span></h3><div class="in tl">
+${EV.map(([tm,who,txt,k])=>k==="gap"?`<div class="gap">${esc(txt)}</div>`:`<div class="ev${k?" "+k:""}"><span class="tm">${esc(tm)}</span><span class="k" style="${k==="stage"?"background:var(--brand);border-radius:2px":""}"></span><span class="txt">${k==="stage"?"Stage: ":""}${who?`<b>${esc(who)}</b> `:""}${esc(txt)}</span></div>`).join("")}
+</div></div>`;
+
+const aside=()=>`<aside class="aside"><dl style="margin:0;display:grid;gap:14px">
+<div><dt>Waiting on</dt><dd><span class="who">${av("Ravi")}<b>Ravi</b>, 1 day</span><span class="note">Fix the pipeline and answer Meera's thread.</span></dd></div>
+<div><dt>Stage</dt><dd>${stage("approved")}<span class="note">since Dec 3 · 3 days</span></dd></div>
+<div><dt>Author / assignee</dt><dd><span class="who">${av("Ravi")}Ravi</span></dd></div>
+<div><dt>Reviewers</dt><dd><span class="who">${av("Meera")}Meera <span class="sp"></span><span class="chip c-green">approved</span></span><span class="who">${av("Lena")}Lena <span class="sp"></span><span class="chip c-green">approved</span></span><span class="who">${av("Tom")}Tom <span class="sp"></span><span class="chip">pending 5d</span></span></dd></div>
+<div><dt>Labels</dt><dd><span><span class="chip">backend</span> <span class="chip">webhooks</span></span></dd></div>
+<div><dt>Opened</dt><dd>Dec 1 · 6 days ago</dd></div>
+<div><dt>GitLab says</dt><dd><span class="mono">ci_must_pass</span></dd></div>
+<div><dt>Links</dt><dd><span style="color:var(--brand)">Open on GitLab</span><span class="note">Copy branch name</span></dd></div>
+</dl></aside>`;
+
+function mr(){
+return `<div class="mr"><div class="mrh"><span class="note">←</span><span class="mono note">!412</span><h2>Retry failed webhook deliveries</h2>${stage("approved")}<span class="mono note">feat/webhook-retry → main</span><span class="sp"></span><span class="note">Actions (approve, merge, assign…) come in Phase 3</span></div>
+<div class="tabs" role="tablist">${TABS.map(([k,l,n])=>`<button type="button" role="tab" data-tab="${k}" aria-selected="${k===tab}">${l}${n?` <span class="n">${n}</span>`:""}</button>`).join("")}</div>
+<div class="mrb"><div class="pane" role="tabpanel">${T[tab]()}</div>${aside()}</div></div>`}
+
+const main=document.getElementById("main");
+let view="inbox";
+const render=()=>{main.innerHTML=view==="inbox"?inbox():mr();document.querySelectorAll(".switch button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.view===view)))};
+document.addEventListener("click",e=>{
+const v=e.target.closest("[data-view],[data-view-go]");if(v){view=v.dataset.view||v.dataset.viewGo;if(view==="mr")tab="overview";render();return}
+const t=e.target.closest("[data-tab]");if(t){tab=t.dataset.tab;render();return}
+const g=e.target.closest("[data-go]");if(g){view="mr";tab=g.dataset.go;render()}
+});
+main.addEventListener("dblclick",e=>{if(e.target.closest(".row")){view="mr";tab="overview";render()}});
+render();
+}
+</script>
+</body>
+</html>

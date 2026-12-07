@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { CircleDot, History, Inbox, ListChecks, PauseCircle, Search, Settings as SettingsIcon, ShieldCheck } from "lucide-react";
+import { BellDot, CircleDot, Columns3, GanttChart, History, Inbox, ListChecks, PauseCircle, Search, Settings as SettingsIcon, ShieldCheck, Users } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { StatusDot } from "@/components/pills";
 import { formatClock, isRunActive, runStatusLabel, truncate } from "@/lib/format";
-import { activeSection, useNav, type Route } from "@/lib/nav";
+import { activeSection, useNav, type Route, type Section } from "@/lib/nav";
 import { useEngineStatus, useForges, useMrs, useProjects, useRunProgress, useSetPostingPaused, useSettings, useUsage } from "@/lib/queries";
 import { isTauri } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -140,7 +140,7 @@ function WindowDots() {
 
 // ---- sidebar ---------------------------------------------------------------------------------
 
-type Item = { id: "inbox" | "queue" | "ci" | "history"; route: Route; label: string; icon: React.ComponentType<{ className?: string }>; count?: number };
+type Item = { id: Exclude<Section, "settings">; route: Route; label: string; icon: React.ComponentType<{ className?: string }>; count?: number; alert?: boolean };
 
 const itemClass = (on: boolean) =>
   cn(
@@ -155,8 +155,14 @@ export function Sidebar() {
   const failing = (mrs ?? []).filter((m) => m.ci_summary.failed > 0).length;
   const active = activeSection(route);
 
+  const yourTurn = (mrs ?? []).filter((m) => m.your_turn != null).length;
+
   const main: Item[] = [
     { id: "inbox", route: { screen: "inbox" }, label: "Inbox", icon: Inbox, count: mrs?.length },
+    { id: "turn", route: { screen: "turn" }, label: "Your turn", icon: BellDot, count: yourTurn || undefined, alert: yourTurn > 0 },
+    { id: "board", route: { screen: "board" }, label: "Board", icon: Columns3, count: undefined },
+    { id: "timeline", route: { screen: "timeline" }, label: "Timeline", icon: GanttChart },
+    { id: "people", route: { screen: "people" }, label: "People", icon: Users },
     { id: "queue", route: { screen: "queue" }, label: "Approval queue", icon: ListChecks, count: pending || undefined },
     { id: "ci", route: { screen: "ci" }, label: "CI runs", icon: CircleDot, count: failing || undefined },
     { id: "history", route: { screen: "history" }, label: "History", icon: History },
@@ -173,7 +179,12 @@ export function Sidebar() {
               <button type="button" aria-current={on ? "page" : undefined} onClick={() => navigate(it.route)} className={itemClass(on)}>
                 <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                 <span className="flex-1 truncate">{it.label}</span>
-                {it.count != null && <small className="font-mono text-2xs text-muted-foreground">{it.count}</small>}
+                {it.count != null &&
+                  (it.alert ? (
+                    <small className="rounded-full bg-brand px-1.5 font-mono text-2xs font-semibold text-primary-foreground">{it.count}</small>
+                  ) : (
+                    <small className="font-mono text-2xs text-muted-foreground">{it.count}</small>
+                  ))}
               </button>
             </li>
           );

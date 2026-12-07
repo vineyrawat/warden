@@ -15,29 +15,300 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
+use crate::diff::FileDiff;
 use crate::error::{Result, WardenError};
 use crate::types::{
-    DiffPosition, ForgeEvent, ForgeKind, MergeRequest, MrReviewStatus, Project, RemoteProjectInfo,
+    DiffPosition, ForgeEvent, ForgeKind, MergeRequest, MrReviewStatus, PipelineStatus, Project,
+    RemoteProjectInfo,
 };
 
 pub use github::GithubProvider;
 pub use gitlab::GitlabProvider;
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/bindings/")]
 pub struct ForgeDiscussion {
     pub id: String,
     pub resolved: bool,
+    /// Whether the forge lets this thread be resolved (GitLab diff/discussion threads).
+    #[serde(default)]
+    pub resolvable: bool,
     pub notes: Vec<ForgeNote>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/bindings/")]
 pub struct ForgeNote {
     pub id: String,
     pub author: String,
     pub body: String,
     pub path: Option<String>,
     pub line: Option<u32>,
+    /// RFC 3339 (empty when the forge didn't say).
+    #[serde(default)]
+    pub created_at: String,
+}
+
+/// One commit of an MR (newest first in lists).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/bindings/")]
+pub struct ForgeCommit {
+    pub sha: String,
+    pub title: String,
+    pub author: String,
+    /// RFC 3339.
+    pub at: String,
+}
+
+/// One job (GitLab) or check run (GitHub) of the MR's head pipeline.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/bindings/")]
+pub struct ForgeJob {
+    pub id: String,
+    pub name: String,
+    pub stage: String,
+    pub status: PipelineStatus,
+    pub web_url: String,
+    pub duration_secs: Option<u32>,
+    pub allow_failure: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/bindings/")]
+pub struct ForgePipelineDetail {
+    /// Pipeline id (GitLab) or empty (GitHub checks have no single pipeline).
+    pub id: String,
+    pub status: PipelineStatus,
+    pub sha: String,
+    pub web_url: String,
+    pub jobs: Vec<ForgeJob>,
+}
+
+/// A write to an MR made from the MR page / board. Every one goes through
+/// `ForgeProvider::apply_action` (posting pause, audit and confirm are the caller's job).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[ts(export, export_to = "../../ui/src/bindings/")]
+pub enum MrAction {
+    Comment { body: String },
+    Reply { discussion_id: String, body: String },
+    Resolve { discussion_id: String, resolved: bool },
+    Approve,
+    Unapprove,
+    RequestChanges { body: String },
+    SetAssignees { usernames: Vec<String> },
+    SetReviewers { usernames: Vec<String> },
+    SetLabels { labels: Vec<String> },
+    SetDraft { draft: bool },
+    Close,
+    Reopen,
+    Rebase,
+    RetryPipeline,
+    RetryJob { job_id: String },
+    Merge {
+        squash: bool,
+        delete_branch: bool,
+        when_pipeline_succeeds: bool,
+    },
+}
+
+/// [`MrAction`] without its arguments (what a provider supports, audit names, UI gating).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../ui/src/bindings/")]
+pub enum MrActionKind {
+    Comment,
+    Reply,
+    Resolve,
+    Approve,
+    Unapprove,
+    RequestChanges,
+    SetAssignees,
+    SetReviewers,
+    SetLabels,
+    SetDraft,
+    Close,
+    Reopen,
+    Rebase,
+    RetryPipeline,
+    RetryJob,
+    Merge,
+    /// Merge with "when the pipeline succeeds".
+    AutoMerge,
+}
+
+impl MrActionKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Comment => "comment",
+            Self::Reply => "reply",
+            Self::Resolve => "resolve",
+            Self::Approve => "approve",
+            Self::Unapprove => "unapprove",
+            Self::RequestChanges => "request_changes",
+            Self::SetAssignees => "set_assignees",
+            Self::SetReviewers => "set_reviewers",
+            Self::SetLabels => "set_labels",
+            Self::SetDraft => "set_draft",
+            Self::Close => "close",
+            Self::Reopen => "reopen",
+            Self::Rebase => "rebase",
+            Self::RetryPipeline => "retry_pipeline",
+            Self::RetryJob => "retry_job",
+            Self::Merge => "merge",
+            Self::AutoMerge => "auto_merge",
+        }
+    }
+}
+
+impl MrAction {
+    pub fn kind(&self) -> MrActionKind {
+        match self {
+            Self::Comment { .. } => MrActionKind::Comment,
+            Self::Reply { .. } => MrActionKind::Reply,
+            Self::Resolve { .. } => MrActionKind::Resolve,
+            Self::Approve => MrActionKind::Approve,
+            Self::Unapprove => MrActionKind::Unapprove,
+            Self::RequestChanges { .. } => MrActionKind::RequestChanges,
+            Self::SetAssignees { .. } => MrActionKind::SetAssignees,
+            Self::SetReviewers { .. } => MrActionKind::SetReviewers,
+            Self::SetLabels { .. } => MrActionKind::SetLabels,
+            Self::SetDraft { .. } => MrActionKind::SetDraft,
+            Self::Close => MrActionKind::Close,
+            Self::Reopen => MrActionKind::Reopen,
+            Self::Rebase => MrActionKind::Rebase,
+            Self::RetryPipeline => MrActionKind::RetryPipeline,
+            Self::RetryJob { .. } => MrActionKind::RetryJob,
+            Self::Merge {
+                when_pipeline_succeeds: true,
+                ..
+            } => MrActionKind::AutoMerge,
+            Self::Merge { .. } => MrActionKind::Merge,
+        }
+    }
+
+    /// Rejects empty text where the forge needs some.
+    pub fn validate(&self) -> Result<()> {
+        let empty = |s: &str| s.trim().is_empty();
+        match self {
+            Self::Comment { body } | Self::Reply { body, .. } if empty(body) => {
+                Err(WardenError::Config("the comment is empty".into()))
+            }
+            Self::Reply { discussion_id, .. } | Self::Resolve { discussion_id, .. }
+                if empty(discussion_id) =>
+            {
+                Err(WardenError::Config("no thread given".into()))
+            }
+            Self::RetryJob { job_id } if empty(job_id) => {
+                Err(WardenError::Config("no job given".into()))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+fn unsupported(kind: MrActionKind) -> WardenError {
+    WardenError::Config(format!(
+        "this forge does not support '{}' from Warden",
+        kind.as_str()
+    ))
+}
+
+/// GitLab-style draft title handling (also used by tests): strips any draft prefix, then adds
+/// `Draft: ` when `draft`.
+pub fn draft_title(title: &str, draft: bool) -> String {
+    let mut t = title.trim();
+    loop {
+        let lower = t.to_ascii_lowercase();
+        let cut = ["draft:", "[draft]", "(draft)", "wip:", "[wip]"]
+            .iter()
+            .find(|p| lower.starts_with(*p))
+            .map(|p| p.len());
+        match cut {
+            Some(n) => t = t[n..].trim_start(),
+            None => break,
+        }
+    }
+    if draft {
+        format!("Draft: {t}")
+    } else {
+        t.to_string()
+    }
+}
+
+/// Builds `git diff`-style text for one file so [`crate::diff::parse_unified`] can read forge
+/// diffs (GitLab `/diffs`, GitHub `/files` give only the hunks).
+pub(crate) fn file_diff_text(
+    old_path: &str,
+    new_path: &str,
+    new_file: bool,
+    deleted: bool,
+    renamed: bool,
+    hunks: &str,
+) -> String {
+    let mut s = format!("diff --git a/{old_path} b/{new_path}\n");
+    if new_file {
+        s.push_str("new file mode 100644\n");
+    }
+    if deleted {
+        s.push_str("deleted file mode 100644\n");
+    }
+    if renamed && old_path != new_path {
+        s.push_str(&format!("rename from {old_path}\nrename to {new_path}\n"));
+    }
+    if hunks.trim().is_empty() {
+        return s;
+    }
+    let old = if new_file {
+        "/dev/null".to_string()
+    } else {
+        format!("a/{old_path}")
+    };
+    let new = if deleted {
+        "/dev/null".to_string()
+    } else {
+        format!("b/{new_path}")
+    };
+    s.push_str(&format!("--- {old}\n+++ {new}\n"));
+    s.push_str(hunks);
+    if !hunks.ends_with('\n') {
+        s.push('\n');
+    }
+    s
+}
+
+/// Last `max_lines` lines of a job log, ANSI colour codes and GitLab section markers removed.
+pub fn tail_log(log: &str, max_lines: usize) -> String {
+    let cleaned = strip_ansi(log);
+    let lines: Vec<&str> = cleaned
+        .lines()
+        .map(|l| l.rsplit('\r').next().unwrap_or(l))
+        .filter(|l| !l.starts_with("section_start:") && !l.starts_with("section_end:"))
+        .collect();
+    let start = lines.len().saturating_sub(max_lines);
+    lines[start..].join("\n")
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for n in chars.by_ref() {
+                    if n.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 #[async_trait]
@@ -139,6 +410,47 @@ pub trait ForgeProvider: Send + Sync {
         Err(WardenError::Config(
             "this forge does not support setting the review status".into(),
         ))
+    }
+
+    // --- MR page (read, fetched when the page opens) -------------------------------------------
+
+    /// The MR's commits, newest first. Default: none.
+    async fn list_commits(&self, _project: &Project, _iid: u64) -> Result<Vec<ForgeCommit>> {
+        Ok(Vec::new())
+    }
+    /// The MR's full diff (all commits) as parsed files. Default: none.
+    async fn list_changes(&self, _project: &Project, _mr: &MergeRequest) -> Result<Vec<FileDiff>> {
+        Ok(Vec::new())
+    }
+    /// The head pipeline with its jobs / check runs. Default: none.
+    async fn pipeline_detail(
+        &self,
+        _project: &Project,
+        _mr: &MergeRequest,
+    ) -> Result<Option<ForgePipelineDetail>> {
+        Ok(None)
+    }
+    /// Raw log (or summary) of one job. Default: unsupported.
+    async fn job_log(&self, _project: &Project, _job_id: &str) -> Result<String> {
+        Err(WardenError::Config(
+            "this forge does not provide job logs to Warden".into(),
+        ))
+    }
+
+    // --- MR actions (write) -----------------------------------------------------------------------
+
+    /// Actions [`ForgeProvider::apply_action`] can perform. Default: none.
+    fn supported_actions(&self) -> Vec<MrActionKind> {
+        Vec::new()
+    }
+    /// Performs one write on the MR. Default: unsupported.
+    async fn apply_action(
+        &self,
+        _project: &Project,
+        _mr: &MergeRequest,
+        action: &MrAction,
+    ) -> Result<()> {
+        Err(unsupported(action.kind()))
     }
 }
 

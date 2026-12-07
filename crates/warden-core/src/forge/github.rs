@@ -16,7 +16,11 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::gitlab::{encode_component, excerpt, lifecycle_events};
-use super::{truncate_msg, ForgeDiscussion, ForgeNote, ForgeProvider};
+use super::{
+    file_diff_text, truncate_msg, ForgeCommit, ForgeDiscussion, ForgeJob, ForgeNote,
+    ForgePipelineDetail, ForgeProvider, MrAction, MrActionKind,
+};
+use crate::diff::{parse_unified, FileDiff};
 use crate::error::{Result, WardenError};
 use crate::types::{
     DiffPosition, ForgeEvent, ForgePipeline, MergeRequest, MrEventKind, MrReviewStatus, MrReviewer,
@@ -110,6 +114,42 @@ impl GithubProvider {
         }
         tracing::warn!(route, "github pagination stopped after {MAX_PAGES} pages");
         Ok(out)
+    }
+
+    async fn put_json<B: Serialize + ?Sized>(&self, route: &str, body: &B) -> Result<()> {
+        let client = self.client()?;
+        let _: serde_json::Value = client.put(route, Some(body)).await.map_err(map_err)?;
+        Ok(())
+    }
+
+    async fn patch_json<B: Serialize + ?Sized>(&self, route: &str, body: &B) -> Result<()> {
+        let client = self.client()?;
+        let _: serde_json::Value = client.patch(route, Some(body)).await.map_err(map_err)?;
+        Ok(())
+    }
+
+    /// DELETE with an optional JSON body; 404 counts as done when `missing_ok`.
+    async fn delete_raw<B: Serialize + ?Sized>(
+        &self,
+        route: &str,
+        body: Option<&B>,
+        missing_ok: bool,
+    ) -> Result<()> {
+        let client = self.client()?;
+        let resp = match client._delete(route, body).await.map_err(map_err) {
+            Ok(r) => r,
+            Err(WardenError::Forge { status: 404, .. }) if missing_ok => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let status = resp.status().as_u16();
+        if (200..300).contains(&status) || (missing_ok && status == 404) {
+            Ok(())
+        } else {
+            Err(WardenError::Forge {
+                status,
+                msg: format!("DELETE {route} failed"),
+            })
+        }
     }
 
     fn repo_route(project: &Project) -> Result<String> {
@@ -355,6 +395,7 @@ impl ForgeProvider for GithubProvider {
                 body: c.body.clone(),
                 path: c.path.clone(),
                 line: c.line.or(c.original_line),
+                created_at: c.created_at.clone(),
             };
             let root = c.in_reply_to_id.unwrap_or(c.id);
             match index.get(&root) {
@@ -364,6 +405,7 @@ impl ForgeProvider for GithubProvider {
                     threads.push(ForgeDiscussion {
                         id: root.to_string(),
                         resolved: false,
+                        resolvable: false,
                         notes: vec![note],
                     });
                 }
@@ -373,12 +415,14 @@ impl ForgeProvider for GithubProvider {
             threads.push(ForgeDiscussion {
                 id: format!("issuecomment-{}", c.id),
                 resolved: false,
+                resolvable: false,
                 notes: vec![ForgeNote {
                     id: c.id.to_string(),
                     author: c.user.map(|u| u.login).unwrap_or_default(),
                     body: c.body,
                     path: None,
                     line: None,
+                    created_at: c.created_at,
                 }],
             });
         }
@@ -483,6 +527,292 @@ impl ForgeProvider for GithubProvider {
         let _: serde_json::Value = self
             .post(&route, &serde_json::json!({ "event": event, "body": body }))
             .await?;
+        Ok(())
+    }
+
+    async fn list_commits(&self, project: &Project, iid: u64) -> Result<Vec<ForgeCommit>> {
+        let route = format!("{}/pulls/{iid}/commits", Self::repo_route(project)?);
+        let raw: Vec<GhCommit> = self.get_all(&route, &[]).await?;
+        let mut out: Vec<ForgeCommit> = raw
+            .into_iter()
+            .map(|c| {
+                let git_author = c.commit.author.unwrap_or_default();
+                ForgeCommit {
+                    title: c.commit.message.lines().next().unwrap_or("").to_string(),
+                    author: c
+                        .author
+                        .map(|u| u.login)
+                        .filter(|l| !l.is_empty())
+                        .unwrap_or(git_author.name),
+                    at: git_author.date,
+                    sha: c.sha,
+                }
+            })
+            .collect();
+        out.reverse();
+        Ok(out)
+    }
+
+    async fn list_changes(&self, project: &Project, mr: &MergeRequest) -> Result<Vec<FileDiff>> {
+        let route = format!("{}/pulls/{}/files", Self::repo_route(project)?, mr.iid);
+        let files: Vec<GhFile> = self.get_all(&route, &[]).await?;
+        let text: String = files
+            .iter()
+            .map(|f| {
+                let old = f.previous_filename.as_deref().unwrap_or(&f.filename);
+                file_diff_text(
+                    old,
+                    &f.filename,
+                    f.status == "added",
+                    f.status == "removed",
+                    f.status == "renamed",
+                    f.patch.as_deref().unwrap_or(""),
+                )
+            })
+            .collect();
+        Ok(parse_unified(&text))
+    }
+
+    async fn pipeline_detail(
+        &self,
+        project: &Project,
+        mr: &MergeRequest,
+    ) -> Result<Option<ForgePipelineDetail>> {
+        if mr.head_sha.is_empty() {
+            return Ok(None);
+        }
+        let repo = Self::repo_route(project)?;
+        let sha = encode_component(&mr.head_sha);
+        let runs: GhCheckRuns = self
+            .get(
+                &format!("{repo}/commits/{sha}/check-runs"),
+                Some(&[("per_page", "100".to_string())]),
+            )
+            .await?;
+        let status: GhCombinedStatus = self
+            .get(&format!("{repo}/commits/{sha}/status"), None)
+            .await
+            .unwrap_or_default();
+        let Some(overall) = checks_pipeline(&runs, &status) else {
+            return Ok(None);
+        };
+        Ok(Some(ForgePipelineDetail {
+            id: String::new(),
+            status: overall,
+            sha: mr.head_sha.clone(),
+            web_url: format!("{}/checks", mr.web_url),
+            jobs: runs.check_runs.into_iter().map(GhCheckRun::into_job).collect(),
+        }))
+    }
+
+    /// Check runs have no raw log over REST for every app; the run's output text stands in.
+    async fn job_log(&self, project: &Project, job_id: &str) -> Result<String> {
+        let route = format!(
+            "{}/check-runs/{}",
+            Self::repo_route(project)?,
+            encode_component(job_id)
+        );
+        let d: GhCheckRunDetail = self.get(&route, None).await?;
+        Ok([d.output.title, d.output.summary, d.output.text]
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n"))
+    }
+
+    fn supported_actions(&self) -> Vec<MrActionKind> {
+        use MrActionKind::*;
+        vec![
+            Comment,
+            Reply,
+            Approve,
+            RequestChanges,
+            SetAssignees,
+            SetReviewers,
+            SetLabels,
+            Close,
+            Reopen,
+            Rebase,
+            Merge,
+        ]
+    }
+
+    async fn apply_action(
+        &self,
+        project: &Project,
+        mr: &MergeRequest,
+        action: &MrAction,
+    ) -> Result<()> {
+        action.validate()?;
+        let repo = Self::repo_route(project)?;
+        let iid = mr.iid;
+        let diff = |want: &[String], have: &[String]| -> (Vec<String>, Vec<String>) {
+            let norm = |v: &[String]| -> Vec<String> {
+                v.iter()
+                    .map(|s| s.trim().trim_start_matches('@').to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            };
+            let (want, have) = (norm(want), norm(have));
+            let add = want
+                .iter()
+                .filter(|w| !have.iter().any(|h| h.eq_ignore_ascii_case(w)))
+                .cloned()
+                .collect();
+            let remove = have
+                .iter()
+                .filter(|h| !want.iter().any(|w| w.eq_ignore_ascii_case(h)))
+                .cloned()
+                .collect();
+            (add, remove)
+        };
+        match action {
+            MrAction::Comment { body } => {
+                self.post_note(project, iid, body).await?;
+            }
+            MrAction::Reply {
+                discussion_id,
+                body,
+            } => {
+                if discussion_id.starts_with("issuecomment-") {
+                    self.post_note(project, iid, body).await?;
+                } else {
+                    let _: serde_json::Value = self
+                        .post(
+                            &format!(
+                                "{repo}/pulls/{iid}/comments/{}/replies",
+                                encode_component(discussion_id)
+                            ),
+                            &serde_json::json!({ "body": body }),
+                        )
+                        .await?;
+                }
+            }
+            MrAction::Approve => {
+                let _: serde_json::Value = self
+                    .post(
+                        &format!("{repo}/pulls/{iid}/reviews"),
+                        &serde_json::json!({ "event": "APPROVE", "commit_id": mr.head_sha }),
+                    )
+                    .await?;
+            }
+            MrAction::RequestChanges { body } => {
+                let body = if body.trim().is_empty() {
+                    "Changes requested."
+                } else {
+                    body.as_str()
+                };
+                let _: serde_json::Value = self
+                    .post(
+                        &format!("{repo}/pulls/{iid}/reviews"),
+                        &serde_json::json!({
+                            "event": "REQUEST_CHANGES", "body": body, "commit_id": mr.head_sha,
+                        }),
+                    )
+                    .await?;
+            }
+            MrAction::SetAssignees { usernames } => {
+                let (add, remove) = diff(usernames, &mr.assignees);
+                let route = format!("{repo}/issues/{iid}/assignees");
+                if !add.is_empty() {
+                    let _: serde_json::Value = self
+                        .post(&route, &serde_json::json!({ "assignees": add }))
+                        .await?;
+                }
+                if !remove.is_empty() {
+                    self.delete_raw(
+                        &route,
+                        Some(&serde_json::json!({ "assignees": remove })),
+                        false,
+                    )
+                    .await?;
+                }
+            }
+            MrAction::SetReviewers { usernames } => {
+                let pending: Vec<String> = mr
+                    .reviewers
+                    .iter()
+                    .filter(|r| r.state == ReviewerState::Pending)
+                    .map(|r| r.username.clone())
+                    .collect();
+                let (add, remove) = diff(usernames, &pending);
+                let route = format!("{repo}/pulls/{iid}/requested_reviewers");
+                if !add.is_empty() {
+                    let _: serde_json::Value = self
+                        .post(&route, &serde_json::json!({ "reviewers": add }))
+                        .await?;
+                }
+                if !remove.is_empty() {
+                    self.delete_raw(
+                        &route,
+                        Some(&serde_json::json!({ "reviewers": remove })),
+                        false,
+                    )
+                    .await?;
+                }
+            }
+            MrAction::SetLabels { labels } => {
+                self.put_json(
+                    &format!("{repo}/issues/{iid}/labels"),
+                    &serde_json::json!({ "labels": labels }),
+                )
+                .await?;
+            }
+            MrAction::Close | MrAction::Reopen => {
+                let state = if matches!(action, MrAction::Close) {
+                    "closed"
+                } else {
+                    "open"
+                };
+                self.patch_json(
+                    &format!("{repo}/pulls/{iid}"),
+                    &serde_json::json!({ "state": state }),
+                )
+                .await?;
+            }
+            MrAction::Rebase => {
+                self.put_json(
+                    &format!("{repo}/pulls/{iid}/update-branch"),
+                    &serde_json::json!({ "expected_head_sha": mr.head_sha }),
+                )
+                .await?;
+            }
+            MrAction::Merge {
+                squash,
+                delete_branch,
+                when_pipeline_succeeds,
+            } => {
+                if *when_pipeline_succeeds {
+                    return Err(WardenError::Config(
+                        "GitHub auto-merge can't be turned on from Warden; merge once checks pass"
+                            .into(),
+                    ));
+                }
+                self.put_json(
+                    &format!("{repo}/pulls/{iid}/merge"),
+                    &serde_json::json!({
+                        "merge_method": if *squash { "squash" } else { "merge" },
+                        "sha": mr.head_sha,
+                    }),
+                )
+                .await?;
+                if *delete_branch {
+                    let route = format!(
+                        "{repo}/git/refs/heads/{}",
+                        mr.source_branch
+                            .split('/')
+                            .map(encode_component)
+                            .collect::<Vec<_>>()
+                            .join("/")
+                    );
+                    if let Err(e) = self.delete_raw(&route, None::<&()>, true).await {
+                        tracing::warn!(pr = iid, error = %e, "merged, but deleting the branch failed");
+                    }
+                }
+            }
+            other => return Err(super::unsupported(other.kind())),
+        }
         Ok(())
     }
 }
@@ -752,11 +1082,125 @@ struct GhCheckRuns {
 
 #[derive(Debug, Default, Deserialize)]
 struct GhCheckRun {
+    #[serde(default)]
+    id: u64,
+    #[serde(default)]
+    name: String,
     /// `queued`, `in_progress`, `completed`, ...
     #[serde(default)]
     status: String,
     #[serde(default)]
     conclusion: Option<String>,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    started_at: Option<String>,
+    #[serde(default)]
+    completed_at: Option<String>,
+    #[serde(default)]
+    app: Option<GhApp>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct GhApp {
+    #[serde(default)]
+    name: String,
+}
+
+impl GhCheckRun {
+    fn job_status(&self) -> PipelineStatus {
+        if self.status != "completed" {
+            return if self.status == "in_progress" {
+                PipelineStatus::Running
+            } else {
+                PipelineStatus::Pending
+            };
+        }
+        match self.conclusion.as_deref().unwrap_or("") {
+            "success" | "neutral" => PipelineStatus::Success,
+            "skipped" => PipelineStatus::Skipped,
+            "cancelled" => PipelineStatus::Canceled,
+            "action_required" => PipelineStatus::Manual,
+            "" => PipelineStatus::Unknown,
+            _ => PipelineStatus::Failed,
+        }
+    }
+
+    fn into_job(self) -> ForgeJob {
+        let status = self.job_status();
+        let duration_secs = match (self.started_at.as_deref(), self.completed_at.as_deref()) {
+            (Some(a), Some(b)) => match (
+                chrono::DateTime::parse_from_rfc3339(a),
+                chrono::DateTime::parse_from_rfc3339(b),
+            ) {
+                (Ok(a), Ok(b)) => u32::try_from((b - a).num_seconds().max(0)).ok(),
+                _ => None,
+            },
+            _ => None,
+        };
+        ForgeJob {
+            id: self.id.to_string(),
+            name: self.name,
+            stage: self.app.map(|a| a.name).unwrap_or_default(),
+            status,
+            web_url: self.html_url.unwrap_or_default(),
+            duration_secs,
+            allow_failure: false,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct GhCommit {
+    sha: String,
+    #[serde(default)]
+    commit: GhCommitInner,
+    #[serde(default)]
+    author: Option<GhUser>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct GhCommitInner {
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    author: Option<GhGitAuthor>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct GhGitAuthor {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    date: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GhFile {
+    #[serde(default)]
+    filename: String,
+    #[serde(default)]
+    previous_filename: Option<String>,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    patch: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct GhCheckRunDetail {
+    #[serde(default)]
+    output: GhCheckOutput,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct GhCheckOutput {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1006,6 +1450,8 @@ struct GhReviewComment {
     original_line: Option<u32>,
     #[serde(default)]
     in_reply_to_id: Option<u64>,
+    #[serde(default)]
+    created_at: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1015,6 +1461,8 @@ struct GhIssueComment {
     body: String,
     #[serde(default)]
     user: Option<GhUser>,
+    #[serde(default)]
+    created_at: String,
 }
 
 #[derive(Debug, Deserialize)]

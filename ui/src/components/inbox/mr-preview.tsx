@@ -13,6 +13,8 @@ import { capitalize, ciJobPill, ciStatusLabel, formatCount, isRunActive, runStat
 import { useNav } from "@/lib/nav";
 import { useCancelRun, usePostFindings, useRun, useRunProgress, useSetFindingStatus } from "@/lib/queries";
 import { cn } from "@/lib/utils";
+import { checklistSummary, mergeChecklist } from "@/components/mr/page-logic";
+import { StageChip, rowStage } from "@/components/mr/stage";
 import { JobCell, SevChip } from "./bits";
 import { approvePostPlan, basename, findingsBySeverity, reviewActionLabel, verdictMeta } from "./inbox-logic";
 
@@ -24,6 +26,7 @@ export function MrPreview({
   onOpen,
   onReview,
   starting,
+  onOpenMr,
 }: {
   row: MrRow;
   maxTurns: number;
@@ -32,6 +35,8 @@ export function MrPreview({
   onOpen: () => void;
   onReview: () => void;
   starting: boolean;
+  /** Shows the merge-readiness strip with an "Open MR page" button (forge MRs in the Inbox). */
+  onOpenMr?: () => void;
 }) {
   const run = row.latest_run;
   const detail = useRun(run?.id);
@@ -56,6 +61,8 @@ export function MrPreview({
         </span>
         {row.draft && <Badge tone="grey">draft</Badge>}
       </div>
+
+      {onOpenMr && <Readiness row={row} onOpenMr={onOpenMr} />}
 
       {!run ? (
         <NoRun row={row} forgeName={forgeName} onReview={onReview} starting={starting} />
@@ -83,6 +90,27 @@ export function MrPreview({
           ) : null}
         </>
       )}
+    </div>
+  );
+}
+
+/** One-glance merge readiness: stage, what blocks the merge, and the way into the MR page. */
+function Readiness({ row, onOpenMr }: { row: MrRow; onOpenMr: () => void }) {
+  const items = mergeChecklist(row);
+  const summary = checklistSummary(items, row.state);
+  const blocking = items.filter((i) => i.state === "fail" || i.state === "wait");
+  const ready = summary === "Ready to merge";
+  return (
+    <div className={cn("flex items-start gap-2 rounded-lg border px-3 py-2 text-xs", ready ? "border-green/40 bg-green-soft" : "bg-surface")}>
+      <StageChip stage={rowStage(row)} />
+      <div className="min-w-0 flex-1">
+        <b className={cn("font-semibold", ready && "text-green")}>{summary}</b>
+        {blocking.length > 0 && <div className="mt-0.5 text-muted-foreground">{blocking.map((i) => i.label).join(" · ")}</div>}
+      </div>
+      <Button size="sm" variant="outline" onClick={onOpenMr}>
+        Open MR page
+        <Kbd>↵</Kbd>
+      </Button>
     </div>
   );
 }

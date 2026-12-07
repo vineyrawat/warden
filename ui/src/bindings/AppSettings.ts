@@ -22,4 +22,17 @@ default_mr_status: MrStatusConfig,
 /**
  * Check GitHub releases for a newer Warden on start.
  */
-check_updates: boolean, };
+check_updates: boolean, 
+/**
+ * An open MR with no activity for this many days is flagged idle (board, timeline, people).
+ */
+idle_days: number, 
+/**
+ * ...and stuck after this many days in the same stage.
+ */
+stuck_days: number, 
+/**
+ * macOS notifications when an MR becomes your move (review requested, changes requested on
+ * your MR, CI failed on your MR, ready to merge).
+ */
+notify_your_turn: boolean, };

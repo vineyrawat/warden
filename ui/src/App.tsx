@@ -15,6 +15,11 @@ import { ApprovalQueueScreen } from "@/screens/ApprovalQueue";
 import { CiScreen } from "@/screens/Ci";
 import { HistoryScreen } from "@/screens/History";
 import { Settings, useRefreshOnFocus } from "@/screens/Settings";
+import { MrPageScreen } from "@/screens/MrPage";
+import { YourTurnScreen } from "@/screens/YourTurn";
+import { BoardScreen } from "@/screens/Board";
+import { TimelineScreen } from "@/screens/Timeline";
+import { PeopleScreen } from "@/screens/People";
 
 /** Tauri: open (or focus) the Settings window. Resolves false when the window can't be opened. */
 async function openSettingsWindow(r: SettingsRoute): Promise<boolean> {
@@ -100,6 +105,16 @@ function Screen({ route }: { route: Route }) {
       return <InboxScreen key={r.mrId ?? "inbox"} initialMrId={r.mrId} />;
     case "review":
       return <ReviewScreen key={r.runId} runId={r.runId} focusFindingId={r.findingId} tab={r.tab} />;
+    case "mr":
+      return <MrPageScreen key={r.mrId} mrId={r.mrId} tab={r.tab} />;
+    case "turn":
+      return <YourTurnScreen />;
+    case "board":
+      return <BoardScreen key={JSON.stringify(r.filter ?? {})} filter={r.filter} />;
+    case "timeline":
+      return <TimelineScreen />;
+    case "people":
+      return <PeopleScreen />;
     case "queue":
       return <ApprovalQueueScreen />;
     case "ci":

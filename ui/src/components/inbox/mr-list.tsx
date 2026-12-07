@@ -7,8 +7,9 @@ import type { MrRow } from "@/bindings/MrRow";
 import { isRunActive, runStatusLabel } from "@/lib/format";
 import { useRun, useRunProgress } from "@/lib/queries";
 import { cn } from "@/lib/utils";
+import { StageChip, ageShort, pipelineDot, rowStage, waitingText } from "@/components/mr/stage";
 import { Dot, SevChip } from "./bits";
-import { ciDot, groupOf, pendingFindings, severityCounts, shortRelative, type GroupKey, type InboxGroup } from "./inbox-logic";
+import { groupOf, pendingFindings, severityCounts, shortRelative, type GroupKey, type InboxGroup } from "./inbox-logic";
 
 export const MrFilterInput = forwardRef<HTMLInputElement, { value: string; onChange: (v: string) => void }>(function MrFilterInput({ value, onChange }, ref) {
   return (
@@ -82,7 +83,10 @@ function MrListRow({ row, selected, onSelect, onOpen, maxTurns }: { row: MrRow; 
   useEffect(() => {
     if (selected) ref.current?.scrollIntoView({ block: "nearest" });
   }, [selected]);
-  const ci = ciDot(row.ci_summary);
+  const ci = pipelineDot(row);
+  const local = row.project_id === 0;
+  const info = row.stage_info;
+  const waiting = !local && row.state === "opened" && info.waiting_role !== "nobody" ? waitingText(info.waiting_role, info.waiting_on) : null;
   return (
     <div
       ref={ref}
@@ -99,15 +103,27 @@ function MrListRow({ row, selected, onSelect, onOpen, maxTurns }: { row: MrRow; 
     >
       <div className="flex items-center gap-1.5">
         <span className="font-mono text-xs text-muted-foreground">{row.iid ? `!${row.iid}` : "local"}</span>
-        {row.draft && <Badge tone="grey">draft</Badge>}
+        {local ? row.draft && <Badge tone="grey">draft</Badge> : <StageChip stage={rowStage(row)} className="h-[17px] px-1.5 text-[10.5px]" />}
+        {row.your_turn && <span className="size-1.5 rounded-full bg-brand" title="Your move" />}
         <span className="flex-1" />
         <RowStatus row={row} maxTurns={maxTurns} />
         <Dot tone={ci.tone} label={ci.label} className="ml-0.5" />
       </div>
       <b className="truncate font-semibold">{row.title}</b>
       <span className="truncate font-mono text-2xs text-muted-foreground">
-        {row.project_name} · {row.author} · {shortRelative(row.latest_run?.started_at ?? row.updated_at)}
+        {row.project_name} · {row.author} · {local ? shortRelative(row.latest_run?.started_at ?? row.updated_at) : `${ageShort(row.created_at)} open`}
       </span>
+      {(waiting || row.behind_review) && (
+        <span className="flex items-center gap-2 truncate text-2xs text-muted-foreground">
+          {waiting && (
+            <span className="truncate">
+              waiting on {waiting}
+              {row.stage_since ? ` ${ageShort(row.stage_since)}` : ""}
+            </span>
+          )}
+          {row.behind_review && <span className="shrink-0 text-orange">new commits since review</span>}
+        </span>
+      )}
     </div>
   );
 }

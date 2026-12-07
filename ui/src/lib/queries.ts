@@ -5,6 +5,7 @@ import { toast } from "sonner";
 
 import type { AppEvent } from "@/bindings/AppEvent";
 import type { FindingStatus } from "@/bindings/FindingStatus";
+import type { MrAction } from "@/bindings/MrAction";
 import * as api from "./api";
 
 export const qk = {
@@ -27,6 +28,14 @@ export const qk = {
     ["simulate-guardrails", projectId, overridesJson, limitRuns] as const,
   previewNote: (findingId: number) => ["preview-note", findingId] as const,
   pendingFindings: ["pending-findings"] as const,
+  // MR workspace: every key starts with "mrs" so an mrs_updated event refreshes them all.
+  workspace: (days: number) => ["mrs", "workspace", days] as const,
+  timeline: (days: number) => ["mrs", "timeline", days] as const,
+  people: (days: number) => ["mrs", "people", days] as const,
+  mrPage: (mrId: number) => ["mrs", "page", mrId] as const,
+  // Live forge reads for the MR page (refetched after an action on that MR).
+  mrLive: (kind: "discussions" | "commits" | "changes" | "pipeline", mrId: number) => ["mr-live", kind, mrId] as const,
+  mrJobLog: (mrId: number, jobId: string) => ["mr-live", "job-log", mrId, jobId] as const,
 };
 
 // ---- live progress store (run_progress events are transient, not refetchable) -----------------
@@ -319,5 +328,58 @@ export function useCancelRun() {
       qc.invalidateQueries({ queryKey: ["mrs"] });
     },
     onError,
+  });
+}
+
+// ---- MR workspace ------------------------------------------------------------------------------
+
+/** Days of merged / closed MRs the board shows. */
+export const BOARD_DAYS = 30;
+
+export const useWorkspaceMrs = (days = BOARD_DAYS) =>
+  useQuery({ queryKey: qk.workspace(days), queryFn: () => api.list_workspace_mrs(days) });
+export const useTimeline = (days: number) => useQuery({ queryKey: qk.timeline(days), queryFn: () => api.get_timeline(days) });
+export const usePeople = (days: number) => useQuery({ queryKey: qk.people(days), queryFn: () => api.get_people(days) });
+export const useMrPage = (mrId: number | null | undefined) =>
+  useQuery({ queryKey: qk.mrPage(mrId ?? -1), queryFn: () => api.get_mr_page(mrId!), enabled: mrId != null });
+
+const LIVE_STALE = 60_000;
+export const useMrDiscussions = (mrId: number, enabled = true) =>
+  useQuery({ queryKey: qk.mrLive("discussions", mrId), queryFn: () => api.mr_discussions(mrId), enabled, staleTime: LIVE_STALE, retry: false });
+export const useMrCommits = (mrId: number, enabled = true) =>
+  useQuery({ queryKey: qk.mrLive("commits", mrId), queryFn: () => api.mr_commits(mrId), enabled, staleTime: LIVE_STALE, retry: false });
+export const useMrChanges = (mrId: number, enabled = true) =>
+  useQuery({ queryKey: qk.mrLive("changes", mrId), queryFn: () => api.mr_changes(mrId), enabled, staleTime: 5 * LIVE_STALE, retry: false });
+export const useMrPipeline = (mrId: number, enabled = true) =>
+  useQuery({ queryKey: qk.mrLive("pipeline", mrId), queryFn: () => api.mr_pipeline(mrId), enabled, staleTime: 15_000, retry: false });
+export const useMrJobLog = (mrId: number, jobId: string | null) =>
+  useQuery({ queryKey: qk.mrJobLog(mrId, jobId ?? ""), queryFn: () => api.mr_job_log(mrId, jobId!), enabled: jobId != null, retry: false });
+
+/** Re-reads the MR from its forge (page open, refresh button). Errors stay quiet: the stored data still shows. */
+export function useRefreshMr() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (mrId: number) => api.refresh_mr(mrId),
+    onSuccess: (page, mrId) => {
+      qc.setQueryData(qk.mrPage(mrId), page);
+      qc.invalidateQueries({ queryKey: ["mrs"] });
+      qc.invalidateQueries({ queryKey: ["mr-live"], predicate: (q) => q.queryKey[2] === mrId });
+    },
+  });
+}
+
+/** One MR action; refreshes the page, lists and that MR's live tabs, and toasts the outcome. */
+export function useMrAction() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ mrId, action }: { mrId: number; action: MrAction; label?: string }) => api.mr_action(mrId, action),
+    onSuccess: (page, { mrId, label }) => {
+      qc.setQueryData(qk.mrPage(mrId), page);
+      qc.invalidateQueries({ queryKey: ["mrs"] });
+      qc.invalidateQueries({ queryKey: ["mr-live"], predicate: (q) => q.queryKey[2] === mrId });
+      qc.invalidateQueries({ queryKey: ["audit"] });
+      if (label) toast.success(label);
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : String(e)),
   });
 }

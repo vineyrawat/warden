@@ -144,28 +144,9 @@ pub async fn sync_project(
 
     // 3. Stages.
     for mr in db.list_mrs(Some(project.id)).await? {
-        let events = db.list_mr_events(mr.id).await?;
-        let ctx = StageContext::from_events(&events, project.enabled && skip_reason(&mr).is_none());
-        let info = stage_of(&mr, &ctx);
-        let first_time = mr.stage_since.is_none();
-        if !first_time && info.stage == mr.stage {
-            continue;
-        }
-        let since = if first_time {
-            estimate_stage_since(&mr, info.stage, &events)
-        } else {
-            let ev = ForgeEvent {
-                key: format!("stage:{synced_at}:{}", info.stage),
-                kind: MrEventKind::Stage,
-                actor: String::new(),
-                at: synced_at.clone(),
-                detail: format!("{}>{}", mr.stage, info.stage),
-            };
-            db.insert_mr_events(mr.id, "warden", &[ev]).await?;
+        if update_stage(db, project, &mr, &synced_at).await? {
             report.stage_changes += 1;
-            Some(synced_at.clone())
-        };
-        db.set_stage(mr.id, info.stage, since.as_deref()).await?;
+        }
     }
 
     // 4. Retention.
@@ -178,4 +159,67 @@ pub async fn sync_project(
         .collect();
     report.pruned = db.prune_unreviewed_mrs(&old).await?;
     Ok(report)
+}
+
+/// Whether Warden is expected to review `mr` (stage rule "Warden reviewed the head").
+pub fn requires_warden_review(project: &Project, mr: &MergeRequest) -> bool {
+    project.enabled && !crate::pipeline::is_local_project(project) && skip_reason(mr).is_none()
+}
+
+/// Works out `mr`'s stage and stores it; a change is recorded as a `warden` stage event.
+/// Returns whether the stage changed (the first computation is not a change).
+pub async fn update_stage(
+    db: &Db,
+    project: &Project,
+    mr: &MergeRequest,
+    synced_at: &str,
+) -> Result<bool> {
+    let events = db.list_mr_events(mr.id).await?;
+    let ctx = StageContext::from_events(&events, requires_warden_review(project, mr));
+    let info = stage_of(mr, &ctx);
+    let first_time = mr.stage_since.is_none();
+    if !first_time && info.stage == mr.stage {
+        return Ok(false);
+    }
+    let since = if first_time {
+        estimate_stage_since(mr, info.stage, &events)
+    } else {
+        let ev = ForgeEvent {
+            key: format!("stage:{synced_at}:{}", info.stage),
+            kind: MrEventKind::Stage,
+            actor: String::new(),
+            at: synced_at.to_string(),
+            detail: format!("{}>{}", mr.stage, info.stage),
+        };
+        db.insert_mr_events(mr.id, "warden", &[ev]).await?;
+        Some(synced_at.to_string())
+    };
+    db.set_stage(mr.id, info.stage, since.as_deref()).await?;
+    Ok(!first_time)
+}
+
+/// Re-reads one MR from the forge right away (after an action, or when its page opens):
+/// list fields, enrichment, events and stage. Returns the stored MR.
+pub async fn refresh_mr(
+    db: &Db,
+    provider: &dyn ForgeProvider,
+    project: &Project,
+    iid: u64,
+    now: DateTime<Utc>,
+) -> Result<MergeRequest> {
+    let mut fresh = provider.get_mr(project, iid).await?;
+    fresh.project_id = project.id;
+    let id = db.upsert_mr(&fresh).await?;
+    let mut mr = db.get_mr(id).await?;
+    let synced_at = format_ts(now);
+    match provider.enrich_mr(project, &mut mr).await {
+        Ok(events) => {
+            db.update_mr_enrichment(&mr, &synced_at).await?;
+            db.insert_mr_events(mr.id, "forge", &events).await?;
+        }
+        Err(e) => tracing::warn!(iid, error = %e, "MR refresh: enrichment failed"),
+    }
+    let mr = db.get_mr(id).await?;
+    update_stage(db, project, &mr, &synced_at).await?;
+    db.get_mr(id).await
 }

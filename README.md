@@ -17,6 +17,17 @@ your guardrails.
 
 - **Inbox:** every open MR across your projects, grouped by what needs you, with a preview of
   Claude's verdict and findings. Approve and post from the preview, or open the full review.
+- **MR page:** everything about one merge request without opening GitLab or GitHub: a merge
+  checklist that says what still blocks it, threads (reply, resolve, comment), changes with Warden's
+  findings inline, commits since Warden's last review, pipeline jobs with logs and retry, and the
+  activity history. Approve, request changes, merge, rebase, close, mark ready, and edit assignees,
+  reviewers and labels from the app; every write asks first. GitLab supports every action; GitHub
+  supports all but resolving threads, withdrawing an approval, draft toggles and pipeline retries.
+- **Board, Timeline, People, Your turn:** a board of open MRs by stage (Draft, Needs review,
+  Changes requested, Approved, Ready to merge; drag between Draft and Needs review), a timeline of
+  how long each MR waited and where, who has what and for how long, and a list of MRs waiting on
+  you with a notification and dock badge when one arrives. Merged and closed MRs stay hidden until
+  you ask for them (since yesterday, 7 or 30 days).
 - **One finding at a time:** go through findings with the keyboard (`A` approve, `E` edit,
   `D` dismiss, `U` undo), each shown with its code and suggested fix. The Diff tab shows findings as
   comment threads under their lines, the way they will look on GitLab.

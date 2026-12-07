@@ -37,6 +37,25 @@ import type { PendingFinding } from "@/bindings/PendingFinding";
 import type { RunRow } from "@/bindings/RunRow";
 
 import { LOG_GITLAB_BUILD, LOG_UNIT_FAIL, MR_WORKSPACE_DEFAULTS, createSeed, fakeFingerprint, makeFile, makeHunk, type Seed } from "./mock-data";
+import type { ForgeDiscussion } from "@/bindings/ForgeDiscussion";
+import type { MrAction } from "@/bindings/MrAction";
+import type { MrEvent } from "@/bindings/MrEvent";
+import type { MrPage } from "@/bindings/MrPage";
+import {
+  GITLAB_ACTIONS,
+  MOCK_ME,
+  applyMockAction,
+  mockChanges,
+  mockCommits,
+  mockDiscussions,
+  mockJobLog,
+  mockPeople,
+  mockPipeline,
+  mockStageInfo,
+  mockTimeline,
+  mockTurnReason,
+  seedWorkspace,
+} from "./mock-workspace";
 
 type Listener = (e: AppEvent) => void;
 type Sim = Generator<void, void, void>;
@@ -109,10 +128,14 @@ export class MockBackend {
     2: { count: 3, branches: ["Pre-Production", "release/2.4"] },
   };
   readonly opts: Required<MockOptions>;
+  /** MR workspace: stored events per MR, and threads fetched "live" per MR. */
+  private wsEvents: Record<number, MrEvent[]> = {};
+  private wsThreads: Record<number, ForgeDiscussion[]> = {};
 
   constructor(opts: MockOptions = {}) {
     this.opts = { autoTick: true, tickMs: 1200, latencyMs: 80, now: Date.now(), ...opts };
     this.s = createSeed(this.opts.now);
+    this.wsEvents = seedWorkspace(this.s.mrs, this.opts.now);
     // Built-in simulations: the !29 review keeps going, !28's gitlab-ci:build streams its log.
     this.sims.push(this.simReview(102, { startTurn: 9, findingsAt: 14, submitAt: 19 }));
     this.sims.push(this.simCiJob(513, unitLog29(), "passed", 2));
@@ -605,9 +628,19 @@ export class MockBackend {
   }
 
   cmd_list_mrs({ projectId }: { projectId: number | null }): MrRow[] {
+    return this.mrRows((m) => m.state === "opened" && (projectId == null || m.project_id === projectId));
+  }
+
+  private mrRows(keep: (m: MergeRequest) => boolean): MrRow[] {
     return this.s.mrs
-      .filter((m) => m.state === "opened" && (projectId == null || m.project_id === projectId))
+      .filter(keep)
       .filter((m) => m.project_id === 0 || this.s.projects.some((p) => p.id === m.project_id))
+      .map((m) => this.mrRow(m))
+      .sort((a, b) => b.iid - a.iid);
+  }
+
+  private mrRow(m: MergeRequest): MrRow {
+    return [m]
       .map((m) => {
         const run = this.latestRun(m.id);
         const fs = run ? this.s.findings.filter((f) => f.run_id === run.id) : [];
@@ -627,9 +660,113 @@ export class MockBackend {
             running: jobs.filter((j) => j.status === "running" || j.status === "pending").length,
             total: jobs.length,
           },
+          ...this.workspaceFields(m),
         };
-      })
-      .sort((a, b) => b.iid - a.iid);
+      })[0];
+  }
+
+  // ---- MR workspace --------------------------------------------------------------------------
+
+  private workspaceFields(m: MergeRequest): Pick<MrRow, "stage_info" | "behind_review" | "mine" | "your_turn"> {
+    const local = m.project_id === 0;
+    const info = local
+      ? { stage: m.stage, waiting_role: "nobody" as const, waiting_on: [], blockers: [] }
+      : mockStageInfo(m, this.wsEvents[m.id] ?? [], !m.draft && !m.labels.includes("no-ai-review"));
+    return {
+      stage_info: info,
+      behind_review: !local && !!m.last_reviewed_sha && m.last_reviewed_sha !== m.head_sha,
+      mine: m.author === MOCK_ME || m.assignees.includes(MOCK_ME),
+      your_turn: local ? null : mockTurnReason(m, info, MOCK_ME),
+    };
+  }
+
+  cmd_list_workspace_mrs({ days }: { days: number }): MrRow[] {
+    const since = this.opts.now - days * 86_400_000;
+    return this.mrRows((m) => m.project_id !== 0 && (m.state === "opened" || Date.parse(m.merged_at ?? m.closed_at ?? m.updated_at) >= since));
+  }
+
+  cmd_get_timeline({ days }: { days: number }) {
+    const rows = this.s.mrs
+      .filter((m) => m.project_id !== 0 && this.s.projects.some((p) => p.id === m.project_id))
+      .map((m) => ({ mr: m, project: this.s.projects.find((p) => p.id === m.project_id)!.name, events: this.wsEvents[m.id] ?? [] }));
+    return mockTimeline(rows, days, this.opts.now);
+  }
+
+  cmd_get_people({ days }: { days: number }) {
+    return mockPeople(this.cmd_list_workspace_mrs({ days }), days, this.opts.now);
+  }
+
+  private mrPage(mrId: number): MrPage {
+    const m = this.mr(mrId);
+    const project = this.s.projects.find((p) => p.id === m.project_id);
+    return {
+      row: this.mrRow(m),
+      forge: project?.forge ?? "gitlab",
+      events: clone(this.wsEvents[m.id] ?? []),
+      actions: m.project_id === 0 ? [] : project?.forge === "github" ? ["comment", "reply", "approve", "request_changes", "set_assignees", "set_reviewers", "set_labels", "close", "reopen", "rebase", "merge"] : GITLAB_ACTIONS,
+      me: m.project_id === 0 ? null : MOCK_ME,
+      paused: this.s.settings.posting_paused,
+    };
+  }
+
+  cmd_get_mr_page({ mrId }: { mrId: number }): MrPage {
+    return this.mrPage(mrId);
+  }
+
+  cmd_refresh_mr({ mrId }: { mrId: number }): MrPage {
+    return this.mrPage(mrId);
+  }
+
+  private threads(mrId: number): ForgeDiscussion[] {
+    this.wsThreads[mrId] ??= mockDiscussions(this.mr(mrId), this.opts.now);
+    return this.wsThreads[mrId];
+  }
+
+  cmd_mr_discussions({ mrId }: { mrId: number }) {
+    return this.threads(mrId);
+  }
+
+  cmd_mr_commits({ mrId }: { mrId: number }) {
+    return mockCommits(this.mr(mrId), this.opts.now);
+  }
+
+  cmd_mr_changes({ mrId }: { mrId: number }) {
+    const run = this.latestRun(mrId);
+    return mockChanges(this.mr(mrId), run ? this.s.files[run.id] : undefined);
+  }
+
+  cmd_mr_pipeline({ mrId }: { mrId: number }) {
+    return mockPipeline(this.mr(mrId));
+  }
+
+  cmd_mr_job_log({ mrId, jobId }: { mrId: number; jobId: string }) {
+    const job = mockPipeline(this.mr(mrId))?.jobs.find((j) => j.id === jobId);
+    if (!job) throw new Error("job not found");
+    return mockJobLog(job.name, job.status === "failed");
+  }
+
+  cmd_mr_action({ mrId, action }: { mrId: number; action: MrAction }): MrPage {
+    const m = this.mr(mrId);
+    const kind = action.type === "merge" && action.when_pipeline_succeeds ? "auto_merge" : action.type;
+    if (this.s.settings.posting_paused) {
+      this.audit(null, "post", { kind: "mr_action", action: kind, mr_iid: m.iid, outcome: "paused" });
+      throw new Error("Posting is paused. Resume it to change merge requests from Warden.");
+    }
+    if (!this.mrPage(mrId).actions.includes(kind)) throw new Error(`this forge can't do '${kind}' from Warden`);
+    const now = this.nowIso();
+    const ev = applyMockAction(m, action, MOCK_ME, now, this.threads(mrId));
+    this.audit(null, "post", { kind: "mr_action", action: kind, mr_iid: m.iid, outcome: "ok" });
+    const list = (this.wsEvents[m.id] ??= []);
+    if (ev) list.push({ id: list.length + 10_000, mr_id: m.id, kind: ev.kind, actor: MOCK_ME, at: now, detail: ev.detail, source: "forge" });
+    const info = this.workspaceFields(m).stage_info;
+    if (info.stage !== m.stage) {
+      list.push({ id: list.length + 10_000, mr_id: m.id, kind: "stage", actor: "", at: now, detail: `${m.stage}>${info.stage}`, source: "warden" });
+      m.stage = info.stage;
+      m.stage_since = now;
+    }
+    m.updated_at = now;
+    this.emit({ type: "mrs_updated", project_id: m.project_id });
+    return this.mrPage(mrId);
   }
 
   private createRun(mr: MergeRequest, since: string | null): ReviewRun {

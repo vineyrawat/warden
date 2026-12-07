@@ -42,6 +42,14 @@ import type { SkippedMrs } from "@/bindings/SkippedMrs";
 import type { MrReviewStatus } from "@/bindings/MrReviewStatus";
 import type { UsageStats } from "@/bindings/UsageStats";
 import type { WardenConfig } from "@/bindings/WardenConfig";
+import type { FileDiff } from "@/bindings/FileDiff";
+import type { ForgeCommit } from "@/bindings/ForgeCommit";
+import type { ForgeDiscussion } from "@/bindings/ForgeDiscussion";
+import type { ForgePipelineDetail } from "@/bindings/ForgePipelineDetail";
+import type { MrAction } from "@/bindings/MrAction";
+import type { MrPage } from "@/bindings/MrPage";
+import type { PersonStats } from "@/bindings/PersonStats";
+import type { TimelineRow } from "@/bindings/TimelineRow";
 
 import { mockBackend } from "./mock";
 
@@ -194,6 +202,23 @@ export const list_pending_findings = () => call<PendingFinding[]>("list_pending_
 /** Posts findings from several runs; one report per run. */
 export const post_findings_bulk = (findingIds: number[]) => call<PostReport[]>("post_findings_bulk", { findingIds });
 
+// ---- MR workspace ----------------------------------------------------------------------------
+/** Open MRs plus merged / closed ones from the last `days` days (board, your turn). */
+export const list_workspace_mrs = (days: number) => call<MrRow[]>("list_workspace_mrs", { days });
+export const get_timeline = (days: number) => call<TimelineRow[]>("get_timeline", { days });
+export const get_people = (days: number) => call<PersonStats[]>("get_people", { days });
+/** Stored MR + stage + events + what this forge lets Warden do (no forge call). */
+export const get_mr_page = (mrId: number) => call<MrPage>("get_mr_page", { mrId });
+/** Re-reads the MR from the forge now. */
+export const refresh_mr = (mrId: number) => call<MrPage>("refresh_mr", { mrId });
+export const mr_discussions = (mrId: number) => call<ForgeDiscussion[]>("mr_discussions", { mrId });
+export const mr_commits = (mrId: number) => call<ForgeCommit[]>("mr_commits", { mrId });
+export const mr_changes = (mrId: number) => call<FileDiff[]>("mr_changes", { mrId });
+export const mr_pipeline = (mrId: number) => call<ForgePipelineDetail | null>("mr_pipeline", { mrId });
+export const mr_job_log = (mrId: number, jobId: string) => call<string>("mr_job_log", { mrId, jobId });
+/** One write to the MR on its forge (refused while posting is paused). Returns the refreshed page. */
+export const mr_action = (mrId: number, action: MrAction) => call<MrPage>("mr_action", { mrId, action });
+
 // ---- windows ---------------------------------------------------------------------------------
 /** Tauri: open (or focus) the Settings window on `pane`. No-op in the browser mock. */
 export const open_settings_window = (pane: string | null) => call<void>("open_settings_window", { pane });
@@ -244,4 +269,15 @@ export const api = {
   list_pending_findings,
   post_findings_bulk,
   open_settings_window,
+  list_workspace_mrs,
+  get_timeline,
+  get_people,
+  get_mr_page,
+  refresh_mr,
+  mr_discussions,
+  mr_commits,
+  mr_changes,
+  mr_pipeline,
+  mr_job_log,
+  mr_action,
 };

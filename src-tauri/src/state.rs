@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
 use tokio::sync::{broadcast, mpsc, Semaphore};
 
@@ -27,6 +27,7 @@ use warden_core::poller::Poller;
 use warden_core::poster::Poster;
 use warden_core::secrets;
 use warden_core::worktree::WorktreeManager;
+use warden_core::workspace::{self, RowFilter, TurnReason};
 use warden_core::{AppEvent, EventBus, ForgeKind, Project, Result, RunStatus, WardenError};
 
 /// Tauri event channel every `AppEvent` is forwarded on.
@@ -52,6 +53,9 @@ pub struct ForgeCheck {
     pub ok: bool,
 }
 
+/// Last "your turn" check: why each MR was your move, and which MRs had a failed pipeline.
+pub type TurnSnapshot = (HashMap<i64, TurnReason>, HashSet<i64>);
+
 pub struct AppState {
     pub db: Db,
     pub events: EventBus,
@@ -73,6 +77,11 @@ pub struct AppState {
     pub limit_notice_shown: std::sync::atomic::AtomicBool,
     /// Per project: open MRs the last poll left out because their target branch is not watched.
     pub skipped: Mutex<HashMap<i64, warden_core::SkippedMrs>>,
+    /// Set once the app is running (notifications and the dock badge need it).
+    pub app: std::sync::OnceLock<AppHandle>,
+    /// Your-turn map and your failed pipelines at the last check (`None` until the first one,
+    /// so starting Warden doesn't notify about everything already waiting).
+    pub turn: Mutex<Option<TurnSnapshot>>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -139,6 +148,122 @@ impl AppState {
                 project.forge, project.base_url
             ))
         })
+    }
+
+    /// whoami for a forge host, cached for [`FORGE_STATUS_TTL`] (never holds the token).
+    /// `fresh = false` accepts a cached answer of any age (list commands must not wait on the
+    /// network when a check already ran).
+    pub async fn forge_user(&self, forge: ForgeKind, base_url: &str, fresh: bool) -> ForgeCheck {
+        let key = secrets::service_key(forge, &norm_base(base_url));
+        let cached = self
+            .forge_checks
+            .lock()
+            .ok()
+            .and_then(|c| c.get(&key).cloned())
+            .filter(|c| !fresh || c.at.elapsed() < FORGE_STATUS_TTL);
+        if let Some(c) = cached {
+            return c;
+        }
+        let check = match secrets::get_token(&key) {
+            Ok(Some(token)) => {
+                match warden_core::forge::provider_for_host(forge, &norm_base(base_url), token)
+                    .whoami()
+                    .await
+                {
+                    Ok(u) => ForgeCheck {
+                        at: Instant::now(),
+                        user: Some(u),
+                        ok: true,
+                    },
+                    Err(e) => {
+                        tracing::warn!("whoami for {base_url} failed: {e}");
+                        ForgeCheck {
+                            at: Instant::now(),
+                            user: None,
+                            ok: false,
+                        }
+                    }
+                }
+            }
+            _ => ForgeCheck {
+                at: Instant::now(),
+                user: None,
+                ok: false,
+            },
+        };
+        if let Ok(mut c) = self.forge_checks.lock() {
+            c.insert(key, check.clone());
+        }
+        check
+    }
+
+    /// Your username per project id (projects whose forge token works).
+    pub async fn me_by_project(&self, fresh: bool) -> Result<HashMap<i64, String>> {
+        let mut by_host: HashMap<(ForgeKind, String), Option<String>> = HashMap::new();
+        let mut out = HashMap::new();
+        for p in self.db.list_projects().await? {
+            if is_local_project(&p) {
+                continue;
+            }
+            let k = (p.forge, norm_base(&p.base_url));
+            if !by_host.contains_key(&k) {
+                let user = self.forge_user(p.forge, &p.base_url, fresh).await.user;
+                by_host.insert(k.clone(), user);
+            }
+            if let Some(Some(u)) = by_host.get(&k) {
+                out.insert(p.id, u.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    /// After a poll: notify about MRs that just became your move and update the dock badge.
+    pub async fn check_your_turn(&self) {
+        let me = match self.me_by_project(true).await {
+            Ok(m) => m,
+            Err(e) => {
+                tracing::warn!("your-turn check skipped: {e}");
+                return;
+            }
+        };
+        let rows = match workspace::mr_rows(&self.db, RowFilter::default(), &me, chrono::Utc::now()).await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!("your-turn check failed: {e}");
+                return;
+            }
+        };
+        let (map, failed) = workspace::turn_state(&rows);
+        let notices = {
+            let Ok(mut prev) = self.turn.lock() else {
+                return;
+            };
+            let n = match prev.as_ref() {
+                Some((m, f)) => workspace::turn_notices(Some(m), f, &rows),
+                None => Vec::new(),
+            };
+            *prev = Some((map.clone(), failed));
+            n
+        };
+        let Some(app) = self.app.get() else {
+            return;
+        };
+        set_badge(app, map.len());
+        if !self.settings().notify_your_turn {
+            return;
+        }
+        for n in notices.iter().take(5) {
+            let body = format!("{} !{} {}", n.project_name, n.iid, n.title);
+            if let Err(e) = app
+                .notification()
+                .builder()
+                .title(n.reason.label())
+                .body(body)
+                .show()
+            {
+                tracing::warn!("notification failed: {e}");
+            }
+        }
     }
 
     pub async fn known_forges(&self) -> Result<Vec<ForgeHost>> {
@@ -279,6 +404,7 @@ impl AppState {
                 self.events.emit(AppEvent::MrsUpdated {
                     project_id: project.id,
                 });
+                self.check_your_turn().await;
             }
             Err(e) => {
                 let msg = format!("Poll of {} failed: {e}", project.name);
@@ -347,6 +473,8 @@ pub async fn init() -> Result<(
         files_cache: Mutex::new(HashMap::new()),
         limit_notice_shown: std::sync::atomic::AtomicBool::new(false),
         skipped: Mutex::new(HashMap::new()),
+        app: std::sync::OnceLock::new(),
+        turn: Mutex::new(None),
     });
     Ok((state, queue_rx, poll_rx))
 }
@@ -359,6 +487,7 @@ pub fn spawn_background(
     queue_rx: mpsc::UnboundedReceiver<i64>,
     poll_rx: mpsc::UnboundedReceiver<Option<i64>>,
 ) {
+    let _ = state.app.set(app.clone());
     tauri::async_runtime::spawn(forward_events(app, state.clone()));
     tauri::async_runtime::spawn(review_worker(state.clone(), queue_rx));
     tauri::async_runtime::spawn(poll_scheduler(state.clone(), poll_rx));
@@ -502,4 +631,14 @@ async fn recover_runs(state: Shared) {
         }
     }
     state.request_poll(None);
+}
+
+/// Dock badge (macOS) with the number of MRs waiting on you; cleared at zero.
+pub fn set_badge(app: &AppHandle, count: usize) {
+    if let Some(w) = app.get_webview_window("main") {
+        let value = (count > 0).then_some(count as i64);
+        if let Err(e) = w.set_badge_count(value) {
+            tracing::debug!("badge update failed: {e}");
+        }
+    }
 }

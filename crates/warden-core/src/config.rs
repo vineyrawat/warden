@@ -261,6 +261,13 @@ pub struct AppSettings {
     pub default_mr_status: MrStatusConfig,
     /// Check GitHub releases for a newer Warden on start.
     pub check_updates: bool,
+    /// An open MR with no activity for this many days is flagged idle (board, timeline, people).
+    pub idle_days: u32,
+    /// ...and stuck after this many days in the same stage.
+    pub stuck_days: u32,
+    /// macOS notifications when an MR becomes your move (review requested, changes requested on
+    /// your MR, CI failed on your MR, ready to merge).
+    pub notify_your_turn: bool,
 }
 
 impl Default for AppSettings {
@@ -277,6 +284,9 @@ impl Default for AppSettings {
             data_dir: "~/.warden".into(),
             default_mr_status: MrStatusConfig::default(),
             check_updates: true,
+            idle_days: 3,
+            stuck_days: 7,
+            notify_your_turn: true,
         }
     }
 }

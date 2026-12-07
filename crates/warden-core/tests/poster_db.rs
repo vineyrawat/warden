@@ -135,6 +135,9 @@ async fn settings_default_and_round_trip() {
             ..Default::default()
         },
         check_updates: false,
+        idle_days: 4,
+        stuck_days: 9,
+        notify_your_turn: false,
     };
     db.save_settings(&s).await.unwrap();
     assert_eq!(db.get_settings().await.unwrap(), s);

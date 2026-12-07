@@ -143,6 +143,17 @@ pub fn run() {
             commands::list_pending_findings,
             commands::post_findings_bulk,
             commands::open_settings_window,
+            commands::list_workspace_mrs,
+            commands::get_timeline,
+            commands::get_people,
+            commands::get_mr_page,
+            commands::refresh_mr,
+            commands::mr_discussions,
+            commands::mr_commits,
+            commands::mr_changes,
+            commands::mr_pipeline,
+            commands::mr_job_log,
+            commands::mr_action,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Warden");

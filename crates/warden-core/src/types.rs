@@ -511,7 +511,7 @@ pub struct CiSummary {
 }
 
 /// `list_mrs` row: MergeRequest fields (flattened) + project name + latest run + counts.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../ui/src/bindings/")]
 pub struct MrRow {
     #[serde(flatten)]
@@ -520,6 +520,18 @@ pub struct MrRow {
     pub latest_run: Option<ReviewRun>,
     pub finding_counts: FindingCounts,
     pub ci_summary: CiSummary,
+    /// Stage, whose move it is and what blocks the merge (`stage::stage_of`).
+    #[serde(default)]
+    pub stage_info: crate::stage::StageInfo,
+    /// Warden reviewed an older head: commits were pushed since its last review.
+    #[serde(default)]
+    pub behind_review: bool,
+    /// You authored it or it is assigned to you (per forge account).
+    #[serde(default)]
+    pub mine: bool,
+    /// Why it's your move, if it is (`workspace::turn_reason`).
+    #[serde(default)]
+    pub your_turn: Option<crate::workspace::TurnReason>,
 }
 
 /// `get_run` payload.
@@ -627,6 +639,7 @@ mod tests {
             latest_run: None,
             finding_counts: FindingCounts::default(),
             ci_summary: CiSummary::default(),
+            ..Default::default()
         };
         let v = serde_json::to_value(&row).unwrap();
         assert_eq!(v["iid"], 42);

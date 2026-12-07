@@ -1,6 +1,6 @@
 // Inbox (UX section 3): variant C "List + preview" with A's groups in the left list and B's
-// one-click "Approve N & post" in the preview. ↑↓ moves the selection, Enter opens the full
-// review, R starts or re-runs the review of the selected MR.
+// one-click "Approve N & post" in the preview. ↑↓ moves the selection, Enter opens the MR page (the full
+// review for local MRs), R starts or re-runs the review of the selected MR.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { toast } from "sonner";
@@ -112,6 +112,16 @@ export function InboxScreen({ initialMrId }: { initialMrId?: number }) {
     [navigate],
   );
 
+  /** Forge MRs open their MR page; local reviews have none, so they open the review. */
+  const openMr = useCallback(
+    (row: MrRow | null) => {
+      if (!row) return;
+      if (row.project_id === 0) openReview(row);
+      else navigate({ screen: "mr", mrId: row.id });
+    },
+    [navigate, openReview],
+  );
+
   const startReview = useCallback(
     (row: MrRow | null) => {
       if (!row || start.isPending) return;
@@ -141,7 +151,7 @@ export function InboxScreen({ initialMrId }: { initialMrId?: number }) {
       } else if (e.key === "Enter") {
         if (t && !inFilter && (t.tagName === "BUTTON" || t.tagName === "A")) return;
         e.preventDefault();
-        openReview(current);
+        openMr(current);
       } else if ((e.key === "r" || e.key === "R") && !inFilter && !e.shiftKey) {
         e.preventDefault();
         startReview(current);
@@ -149,7 +159,7 @@ export function InboxScreen({ initialMrId }: { initialMrId?: number }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [ids, currentId, current, openReview, startReview]);
+  }, [ids, currentId, current, openMr, startReview]);
 
   const forgeName = (row: MrRow) => (projects.find((p) => p.id === row.project_id)?.forge === "github" ? "GitHub" : "GitLab");
   const noProjects = projectsQ.isSuccess && projects.length === 0;
@@ -223,12 +233,12 @@ export function InboxScreen({ initialMrId }: { initialMrId?: number }) {
                   onToggleGroup={toggleGroup}
                   selectedId={currentId}
                   onSelect={setSelectedId}
-                  onOpen={openReview}
+                  onOpen={openMr}
                   maxTurns={maxTurns}
                 />
               )}
             </div>
-            <div className="shrink-0 border-t px-3 py-1.5 font-mono text-[10.5px] text-muted-foreground">↑↓ move · ↵ open review · R review</div>
+            <div className="shrink-0 border-t px-3 py-1.5 font-mono text-[10.5px] text-muted-foreground">↑↓ move · ↵ open MR · R review</div>
           </div>
           <div className="min-h-0 overflow-y-auto bg-background">
             {current ? (
@@ -241,6 +251,7 @@ export function InboxScreen({ initialMrId }: { initialMrId?: number }) {
                 onOpen={() => openReview(current)}
                 onReview={() => startReview(current)}
                 starting={start.isPending}
+                onOpenMr={current.project_id === 0 ? undefined : () => openMr(current)}
               />
             ) : (
               <EmptyState title="Select a merge request">Pick an MR on the left to see Claude's verdict, findings and CI.</EmptyState>

@@ -5,11 +5,29 @@ import type { ForgePipeline } from "./ForgePipeline";
 import type { MrReviewer } from "./MrReviewer";
 import type { MrStage } from "./MrStage";
 import type { ReviewRun } from "./ReviewRun";
+import type { StageInfo } from "./StageInfo";
+import type { TurnReason } from "./TurnReason";
 
 /**
  * `list_mrs` row: MergeRequest fields (flattened) + project name + latest run + counts.
  */
-export type MrRow = { project_name: string, latest_run: ReviewRun | null, finding_counts: FindingCounts, ci_summary: CiSummary, id: number, project_id: number, iid: number, title: string, description: string, author: string, source_branch: string, target_branch: string, web_url: string, draft: boolean, labels: Array<string>, head_sha: string, base_sha: string, start_sha: string, last_reviewed_sha: string | null, additions: number, deletions: number, 
+export type MrRow = { project_name: string, latest_run: ReviewRun | null, finding_counts: FindingCounts, ci_summary: CiSummary, 
+/**
+ * Stage, whose move it is and what blocks the merge (`stage::stage_of`).
+ */
+stage_info: StageInfo, 
+/**
+ * Warden reviewed an older head: commits were pushed since its last review.
+ */
+behind_review: boolean, 
+/**
+ * You authored it or it is assigned to you (per forge account).
+ */
+mine: boolean, 
+/**
+ * Why it's your move, if it is (`workspace::turn_reason`).
+ */
+your_turn: TurnReason | null, id: number, project_id: number, iid: number, title: string, description: string, author: string, source_branch: string, target_branch: string, web_url: string, draft: boolean, labels: Array<string>, head_sha: string, base_sha: string, start_sha: string, last_reviewed_sha: string | null, additions: number, deletions: number, 
 /**
  * `opened` | `merged` | `closed`
  */

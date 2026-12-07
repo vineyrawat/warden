@@ -5,8 +5,18 @@ import { createContext, useContext } from "react";
 export type SettingsPane = "general" | "accounts" | "claude" | "projects" | "tools" | "advanced";
 export type ProjectTab = "overview" | "guardrails";
 
+export type MrTab = "overview" | "conversation" | "changes" | "commits" | "pipeline" | "warden" | "activity";
+
+/** Board filters; also used by People → board links. */
+export type BoardFilter = { scope?: "all" | "mine" | "waiting"; person?: string; projectId?: number };
+
 export type Route =
   | { screen: "inbox"; mrId?: number }
+  | { screen: "mr"; mrId: number; tab?: MrTab }
+  | { screen: "turn" }
+  | { screen: "board"; filter?: BoardFilter }
+  | { screen: "timeline" }
+  | { screen: "people" }
   | { screen: "review"; runId: number; findingId?: number; tab?: "findings" | "diff" | "ci" | "summary" }
   | { screen: "queue" }
   | { screen: "ci"; runId?: number; jobId?: number }
@@ -60,13 +70,20 @@ export function normalizeRoute(r: Route): Route {
   }
 }
 
-/** The sidebar item a route belongs to (Review lives under Inbox). */
-export function activeSection(r: Route): "inbox" | "queue" | "ci" | "history" | "settings" {
+export type Section = "inbox" | "turn" | "board" | "timeline" | "people" | "queue" | "ci" | "history" | "settings";
+
+/** The sidebar item a route belongs to (Review and the MR page live under Inbox). */
+export function activeSection(r: Route): Section {
   const n = normalizeRoute(r);
   switch (n.screen) {
     case "review":
     case "inbox":
+    case "mr":
       return "inbox";
+    case "turn":
+    case "board":
+    case "timeline":
+    case "people":
     case "queue":
     case "ci":
     case "history":

@@ -107,6 +107,9 @@ const settings: AppSettings = {
   data_dir: "~/.warden",
   default_mr_status: { mode: "off", request_changes_on: ["blocker", "major"] },
   check_updates: true,
+  idle_days: 3,
+  stuck_days: 7,
+  notify_your_turn: true,
 };
 
 describe("limits", () => {

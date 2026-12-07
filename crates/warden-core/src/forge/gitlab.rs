@@ -12,7 +12,11 @@ use reqwest::{Method, RequestBuilder, Response};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
-use super::{truncate_msg, ForgeDiscussion, ForgeNote, ForgeProvider};
+use super::{
+    draft_title, file_diff_text, truncate_msg, ForgeCommit, ForgeDiscussion, ForgeJob, ForgeNote,
+    ForgePipelineDetail, ForgeProvider, MrAction, MrActionKind,
+};
+use crate::diff::{parse_unified, FileDiff};
 use crate::error::{Result, WardenError};
 use crate::types::{
     DiffPosition, ForgeEvent, ForgePipeline, MergeRequest, MrEventKind, MrReviewStatus, MrReviewer,
@@ -122,6 +126,42 @@ impl GitlabProvider {
         }
         tracing::warn!(path, "gitlab pagination stopped after {MAX_PAGES} pages");
         Ok(out)
+    }
+
+    /// Newest pipeline of the MR (`GET /merge_requests/:iid/pipelines`, newest first).
+    async fn latest_pipeline(&self, project: &Project, iid: u64) -> Result<Option<GlPipelineRef>> {
+        let list: Vec<GlPipelineRef> = self
+            .json(
+                self.request(
+                    Method::GET,
+                    &format!("{}/pipelines", Self::mr_path(project, iid)),
+                )
+                .query(&[("per_page", "1")]),
+            )
+            .await?;
+        Ok(list.into_iter().next())
+    }
+
+    /// User ids for usernames (`GET /users?username=`); an unknown name is an error.
+    async fn user_ids(&self, usernames: &[String]) -> Result<Vec<u64>> {
+        let mut ids = Vec::with_capacity(usernames.len());
+        for name in usernames {
+            let name = name.trim().trim_start_matches('@');
+            if name.is_empty() {
+                continue;
+            }
+            let users: Vec<GlUserId> = self
+                .json(
+                    self.request(Method::GET, "/users")
+                        .query(&[("username", name)]),
+                )
+                .await?;
+            let user = users.into_iter().next().ok_or_else(|| {
+                WardenError::Config(format!("GitLab has no user named {name}"))
+            })?;
+            ids.push(user.id);
+        }
+        Ok(ids)
     }
 }
 
@@ -427,6 +467,243 @@ impl ForgeProvider for GitlabProvider {
                 .await?;
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    async fn list_commits(&self, project: &Project, iid: u64) -> Result<Vec<ForgeCommit>> {
+        let path = format!("{}/commits", Self::mr_path(project, iid));
+        let raw: Vec<GlCommit> = self.get_paginated(&path, &[]).await?;
+        Ok(raw.into_iter().map(GlCommit::into_model).collect())
+    }
+
+    /// `GET /merge_requests/:iid/diffs` (GitLab 15.7+), falling back to the older `/changes`.
+    async fn list_changes(&self, project: &Project, mr: &MergeRequest) -> Result<Vec<FileDiff>> {
+        let base = Self::mr_path(project, mr.iid);
+        let files: Vec<GlDiffFile> = match self.get_paginated(&format!("{base}/diffs"), &[]).await {
+            Ok(f) => f,
+            Err(WardenError::Forge { status: 404, .. }) => {
+                let c: GlChanges = self
+                    .json(self.request(Method::GET, &format!("{base}/changes")))
+                    .await?;
+                c.changes
+            }
+            Err(e) => return Err(e),
+        };
+        let text: String = files
+            .iter()
+            .map(|f| {
+                file_diff_text(
+                    &f.old_path,
+                    &f.new_path,
+                    f.new_file,
+                    f.deleted_file,
+                    f.renamed_file,
+                    &f.diff,
+                )
+            })
+            .collect();
+        Ok(parse_unified(&text))
+    }
+
+    async fn pipeline_detail(
+        &self,
+        project: &Project,
+        mr: &MergeRequest,
+    ) -> Result<Option<ForgePipelineDetail>> {
+        let Some(p) = self.latest_pipeline(project, mr.iid).await? else {
+            return Ok(None);
+        };
+        let jobs: Vec<GlJob> = self
+            .get_paginated(
+                &format!("{}/pipelines/{}/jobs", Self::project_path(project), p.id),
+                &[],
+            )
+            .await?;
+        let mut jobs: Vec<ForgeJob> = jobs.into_iter().map(GlJob::into_model).collect();
+        jobs.sort_by(|a, b| a.id.len().cmp(&b.id.len()).then(a.id.cmp(&b.id)));
+        Ok(Some(ForgePipelineDetail {
+            id: p.id.to_string(),
+            status: PipelineStatus::from_forge(&p.status),
+            sha: p.sha,
+            web_url: p.web_url,
+            jobs,
+        }))
+    }
+
+    async fn job_log(&self, project: &Project, job_id: &str) -> Result<String> {
+        let path = format!(
+            "{}/jobs/{}/trace",
+            Self::project_path(project),
+            encode_component(job_id)
+        );
+        let resp = self
+            .send(
+                self.client
+                    .get(self.url(&path))
+                    .header("PRIVATE-TOKEN", &self.token),
+            )
+            .await?;
+        resp.text()
+            .await
+            .map_err(|e| WardenError::Http(format!("gitlab log read failed: {e}")))
+    }
+
+    fn supported_actions(&self) -> Vec<MrActionKind> {
+        use MrActionKind::*;
+        vec![
+            Comment,
+            Reply,
+            Resolve,
+            Approve,
+            Unapprove,
+            RequestChanges,
+            SetAssignees,
+            SetReviewers,
+            SetLabels,
+            SetDraft,
+            Close,
+            Reopen,
+            Rebase,
+            RetryPipeline,
+            RetryJob,
+            Merge,
+            AutoMerge,
+        ]
+    }
+
+    async fn apply_action(
+        &self,
+        project: &Project,
+        mr: &MergeRequest,
+        action: &MrAction,
+    ) -> Result<()> {
+        action.validate()?;
+        let base = Self::mr_path(project, mr.iid);
+        let put = |body: serde_json::Value| self.request(Method::PUT, &base).json(&body);
+        match action {
+            MrAction::Comment { body } => {
+                self.post_note(project, mr.iid, body).await?;
+            }
+            MrAction::Reply {
+                discussion_id,
+                body,
+            } => {
+                let path = format!("{base}/discussions/{}/notes", encode_component(discussion_id));
+                self.send(
+                    self.request(Method::POST, &path)
+                        .json(&serde_json::json!({ "body": body })),
+                )
+                .await?;
+            }
+            MrAction::Resolve {
+                discussion_id,
+                resolved,
+            } => {
+                let path = format!("{base}/discussions/{}", encode_component(discussion_id));
+                self.send(
+                    self.request(Method::PUT, &path)
+                        .json(&serde_json::json!({ "resolved": resolved })),
+                )
+                .await?;
+            }
+            MrAction::Approve => {
+                self.send(
+                    self.request(Method::POST, &format!("{base}/approve"))
+                        .json(&serde_json::json!({ "sha": mr.head_sha })),
+                )
+                .await?;
+            }
+            MrAction::Unapprove => {
+                self.send(self.request(Method::POST, &format!("{base}/unapprove")))
+                    .await?;
+            }
+            // GitLab's REST API has no "request changes": post the comment and withdraw an
+            // approval the token owner gave.
+            MrAction::RequestChanges { body } => {
+                let text = if body.trim().is_empty() {
+                    "**Changes requested.**".to_string()
+                } else {
+                    format!("**Changes requested.**\n\n{body}")
+                };
+                self.post_note(project, mr.iid, &text).await?;
+                let me = self.whoami().await?;
+                if mr.approved_by.iter().any(|u| u.eq_ignore_ascii_case(&me)) {
+                    self.send(self.request(Method::POST, &format!("{base}/unapprove")))
+                        .await?;
+                }
+            }
+            MrAction::SetAssignees { usernames } => {
+                let ids = self.user_ids(usernames).await?;
+                self.send(put(serde_json::json!({ "assignee_ids": ids })))
+                    .await?;
+            }
+            MrAction::SetReviewers { usernames } => {
+                let ids = self.user_ids(usernames).await?;
+                self.send(put(serde_json::json!({ "reviewer_ids": ids })))
+                    .await?;
+            }
+            MrAction::SetLabels { labels } => {
+                self.send(put(serde_json::json!({ "labels": labels.join(",") })))
+                    .await?;
+            }
+            MrAction::SetDraft { draft } => {
+                self.send(put(serde_json::json!({ "title": draft_title(&mr.title, *draft) })))
+                    .await?;
+            }
+            MrAction::Close => {
+                self.send(put(serde_json::json!({ "state_event": "close" })))
+                    .await?;
+            }
+            MrAction::Reopen => {
+                self.send(put(serde_json::json!({ "state_event": "reopen" })))
+                    .await?;
+            }
+            MrAction::Rebase => {
+                self.send(self.request(Method::PUT, &format!("{base}/rebase")))
+                    .await?;
+            }
+            MrAction::RetryPipeline => {
+                let p = self.latest_pipeline(project, mr.iid).await?.ok_or_else(|| {
+                    WardenError::Config("this merge request has no pipeline to retry".into())
+                })?;
+                self.send(self.request(
+                    Method::POST,
+                    &format!("{}/pipelines/{}/retry", Self::project_path(project), p.id),
+                ))
+                .await?;
+            }
+            MrAction::RetryJob { job_id } => {
+                self.send(self.request(
+                    Method::POST,
+                    &format!(
+                        "{}/jobs/{}/retry",
+                        Self::project_path(project),
+                        encode_component(job_id)
+                    ),
+                ))
+                .await?;
+            }
+            MrAction::Merge {
+                squash,
+                delete_branch,
+                when_pipeline_succeeds,
+            } => {
+                let mut body = serde_json::json!({
+                    "squash": squash,
+                    "should_remove_source_branch": delete_branch,
+                    "sha": mr.head_sha,
+                });
+                if *when_pipeline_succeeds {
+                    body["merge_when_pipeline_succeeds"] = serde_json::Value::Bool(true);
+                    body["auto_merge"] = serde_json::Value::Bool(true);
+                }
+                self.send(
+                    self.request(Method::PUT, &format!("{base}/merge"))
+                        .json(&body),
+                )
+                .await?;
+            }
         }
         Ok(())
     }
@@ -967,6 +1244,7 @@ impl GlDiscussion {
         Some(ForgeDiscussion {
             id: self.id,
             resolved,
+            resolvable: !resolvable.is_empty(),
             notes: notes
                 .into_iter()
                 .map(|n| {
@@ -984,6 +1262,7 @@ impl GlDiscussion {
                         body: n.body,
                         path,
                         line,
+                        created_at: n.created_at,
                     }
                 })
                 .collect(),
@@ -1030,6 +1309,99 @@ struct GlDiscussionCreated {
 #[derive(Debug, Deserialize)]
 struct GlNoteCreated {
     id: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct GlUserId {
+    id: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct GlPipelineRef {
+    id: u64,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    sha: String,
+    #[serde(default)]
+    web_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GlCommit {
+    id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    author_name: String,
+    #[serde(default)]
+    authored_date: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+}
+
+impl GlCommit {
+    fn into_model(self) -> ForgeCommit {
+        ForgeCommit {
+            sha: self.id,
+            title: self.title,
+            author: self.author_name,
+            at: self.authored_date.or(self.created_at).unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct GlDiffFile {
+    #[serde(default)]
+    old_path: String,
+    #[serde(default)]
+    new_path: String,
+    #[serde(default)]
+    diff: String,
+    #[serde(default)]
+    new_file: bool,
+    #[serde(default)]
+    renamed_file: bool,
+    #[serde(default)]
+    deleted_file: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct GlChanges {
+    #[serde(default)]
+    changes: Vec<GlDiffFile>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GlJob {
+    id: u64,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    stage: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    web_url: String,
+    #[serde(default)]
+    duration: Option<f64>,
+    #[serde(default)]
+    allow_failure: bool,
+}
+
+impl GlJob {
+    fn into_model(self) -> ForgeJob {
+        ForgeJob {
+            id: self.id.to_string(),
+            name: self.name,
+            stage: self.stage,
+            status: PipelineStatus::from_forge(&self.status),
+            web_url: self.web_url,
+            duration_secs: self.duration.map(|d| d.max(0.0).round() as u32),
+            allow_failure: self.allow_failure,
+        }
+    }
 }
 
 #[cfg(test)]

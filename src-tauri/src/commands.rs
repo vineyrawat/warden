@@ -25,13 +25,18 @@ use warden_core::stats;
 use warden_core::worktree::expand_tilde;
 use warden_core::RuleTestResult;
 use warden_core::{
-    AddProjectItem, AddProjectResult, AppEvent, AuditEvent, CiJob, CiStatus, CiSummary, Discovery,
-    EngineStatus, FindingCounts, FindingStatus, ForgeKind, ForgeStatus, MergeRequest,
+    AddProjectItem, AddProjectResult, AppEvent, AuditEvent, CiJob, Discovery,
+    EngineStatus, FindingStatus, ForgeKind, ForgeStatus, MergeRequest,
     MrReviewStatus, MrRow,
     OpenMrResult, PendingFinding, PostingMode, Project, RemoteProjectInfo, Result, ReviewRun,
     RuleStat, RunDetail, RunRow, SimulatedFinding, SkippedMrs, Stats, ToolStatus, UsageStats,
     WardenError,
 };
+
+use warden_core::forge::{
+    tail_log, ForgeCommit, ForgeDiscussion, ForgePipelineDetail, MrAction,
+};
+use warden_core::workspace::{self, MrPage, PersonStats, RowFilter, TimelineRow};
 
 use crate::state::{norm_base, ForgeCheck, ForgeHost, Shared};
 use crate::tray;
@@ -159,49 +164,7 @@ pub async fn set_forge_token(
 pub async fn forge_status(state: St<'_>) -> Result<Vec<ForgeStatus>> {
     let mut out = Vec::new();
     for host in state.known_forges().await? {
-        let key = secrets::service_key(host.forge, &host.base_url);
-        let cached = state
-            .forge_checks
-            .lock()
-            .ok()
-            .and_then(|c| c.get(&key).cloned())
-            .filter(|c| c.at.elapsed() < crate::state::FORGE_STATUS_TTL);
-        let check = match cached {
-            Some(c) => c,
-            None => {
-                let check = match secrets::get_token(&key) {
-                    Ok(Some(token)) => {
-                        match provider_for_host(host.forge, &host.base_url, token)
-                            .whoami()
-                            .await
-                        {
-                            Ok(u) => ForgeCheck {
-                                at: Instant::now(),
-                                user: Some(u),
-                                ok: true,
-                            },
-                            Err(e) => {
-                                tracing::warn!("whoami for {} failed: {e}", host.base_url);
-                                ForgeCheck {
-                                    at: Instant::now(),
-                                    user: None,
-                                    ok: false,
-                                }
-                            }
-                        }
-                    }
-                    _ => ForgeCheck {
-                        at: Instant::now(),
-                        user: None,
-                        ok: false,
-                    },
-                };
-                if let Ok(mut c) = state.forge_checks.lock() {
-                    c.insert(key, check.clone());
-                }
-                check
-            }
-        };
+        let check = state.forge_user(host.forge, &host.base_url, true).await;
         out.push(ForgeStatus {
             forge: host.forge,
             base_url: host.base_url,
@@ -638,53 +601,12 @@ pub async fn poll_now(state: St<'_>) -> Result<()> {
 
 #[tauri::command]
 pub async fn list_mrs(state: St<'_>, project_id: Option<i64>) -> Result<Vec<MrRow>> {
-    let projects: HashMap<i64, Project> = state
-        .db
-        .list_projects()
-        .await?
-        .into_iter()
-        .map(|p| (p.id, p))
-        .collect();
-    let mut rows = Vec::new();
-    for mr in state.db.list_mrs(project_id).await? {
-        let Some(project) = projects.get(&mr.project_id) else {
-            continue;
-        };
-        let local = is_local_project(project);
-        if !local && mr.state != "opened" {
-            continue;
-        }
-        let latest_run = state.db.latest_run_for_mr(mr.id).await?;
-        let mut counts = FindingCounts::default();
-        let mut ci = CiSummary::default();
-        if let Some(run) = &latest_run {
-            for f in state.db.list_findings(run.id).await? {
-                match f.status {
-                    FindingStatus::Draft | FindingStatus::Approved => counts.draft += 1,
-                    FindingStatus::Posted | FindingStatus::Resolved => counts.posted += 1,
-                    FindingStatus::Rejected => counts.rejected += 1,
-                    FindingStatus::Dismissed => {}
-                }
-            }
-            for j in state.db.list_ci_jobs(run.id).await? {
-                ci.total += 1;
-                match j.status {
-                    CiStatus::Passed => ci.passed += 1,
-                    CiStatus::Failed | CiStatus::TimedOut => ci.failed += 1,
-                    CiStatus::Running | CiStatus::Pending => ci.running += 1,
-                    _ => {}
-                }
-            }
-        }
-        rows.push(MrRow {
-            mr: ui_mr(mr, local),
-            project_name: project.name.clone(),
-            latest_run,
-            finding_counts: counts,
-            ci_summary: ci,
-        });
-    }
-    Ok(rows)
+    let me = state.me_by_project(false).await?;
+    let filter = RowFilter {
+        project_id,
+        closed_days: None,
+    };
+    workspace::mr_rows(&state.db, filter, &me, chrono::Utc::now()).await
 }
 
 /// Local MRs are shown with `project_id = 0` (the UI's "local" marker).
@@ -1101,4 +1023,211 @@ pub async fn list_audit(state: St<'_>, run_id: Option<i64>, limit: u32) -> Resul
 #[tauri::command]
 pub async fn set_posting_paused(app: AppHandle, state: St<'_>, paused: bool) -> Result<()> {
     crate::set_paused(&app, &state, paused).await
+}
+
+// ---------------------------------------------------------------------------------------------
+// MR workspace: board / timeline / people / MR page / actions
+// ---------------------------------------------------------------------------------------------
+
+/// Board-sized window for merged / closed MRs.
+const BOARD_DAYS_MAX: u32 = 90;
+
+/// Open MRs plus merged / closed ones from the last `days` days (board, your turn).
+#[tauri::command]
+pub async fn list_workspace_mrs(state: St<'_>, days: u32) -> Result<Vec<MrRow>> {
+    let me = state.me_by_project(false).await?;
+    let filter = RowFilter {
+        project_id: None,
+        closed_days: Some(i64::from(days.clamp(1, BOARD_DAYS_MAX))),
+    };
+    let rows = workspace::mr_rows(&state.db, filter, &me, chrono::Utc::now()).await?;
+    Ok(rows.into_iter().filter(|r| r.mr.project_id != 0).collect())
+}
+
+#[tauri::command]
+pub async fn get_timeline(state: St<'_>, days: u32) -> Result<Vec<TimelineRow>> {
+    workspace::timeline(
+        &state.db,
+        i64::from(days.clamp(1, BOARD_DAYS_MAX)),
+        chrono::Utc::now(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn get_people(state: St<'_>, days: u32) -> Result<Vec<PersonStats>> {
+    let days = i64::from(days.clamp(1, BOARD_DAYS_MAX));
+    let now = chrono::Utc::now();
+    let filter = RowFilter {
+        project_id: None,
+        closed_days: Some(days),
+    };
+    let rows = workspace::mr_rows(&state.db, filter, &HashMap::new(), now).await?;
+    Ok(workspace::people_stats(&rows, days, now))
+}
+
+async fn mr_context(
+    state: &Shared,
+    mr_id: i64,
+) -> Result<(MergeRequest, Project, Option<std::sync::Arc<dyn warden_core::forge::ForgeProvider>>)>
+{
+    let mr = state.db.get_mr(mr_id).await?;
+    let project = state.db.get_project(mr.project_id).await?;
+    let provider = state.provider(&project)?;
+    Ok((mr, project, provider))
+}
+
+async fn build_page(state: &Shared, mr_id: i64) -> Result<MrPage> {
+    let (mr, project, provider) = mr_context(state, mr_id).await?;
+    let me = if is_local_project(&project) {
+        None
+    } else {
+        state
+            .forge_user(project.forge, &project.base_url, false)
+            .await
+            .user
+    };
+    let events = state.db.list_mr_events(mr.id).await?;
+    let row = workspace::build_row(&state.db, &project, mr, me.as_deref()).await?;
+    Ok(MrPage {
+        row,
+        forge: project.forge,
+        events,
+        actions: provider
+            .map(|p| p.supported_actions())
+            .unwrap_or_default(),
+        me,
+        paused: state.settings().posting_paused,
+    })
+}
+
+#[tauri::command]
+pub async fn get_mr_page(state: St<'_>, mr_id: i64) -> Result<MrPage> {
+    build_page(&state, mr_id).await
+}
+
+/// Re-reads the MR from the forge now (page open / refresh button).
+#[tauri::command]
+pub async fn refresh_mr(state: St<'_>, mr_id: i64) -> Result<MrPage> {
+    let (mr, project, provider) = mr_context(&state, mr_id).await?;
+    if let Some(p) = provider {
+        warden_core::sync::refresh_mr(&state.db, p.as_ref(), &project, mr.iid, chrono::Utc::now())
+            .await?;
+        state.events.emit(AppEvent::MrsUpdated {
+            project_id: project.id,
+        });
+    }
+    build_page(&state, mr_id).await
+}
+
+fn need_provider(
+    project: &Project,
+    provider: Option<std::sync::Arc<dyn warden_core::forge::ForgeProvider>>,
+) -> Result<std::sync::Arc<dyn warden_core::forge::ForgeProvider>> {
+    provider.ok_or_else(|| {
+        WardenError::Config(format!(
+            "no {} token saved for {} (add it under Settings → Accounts)",
+            project.forge, project.base_url
+        ))
+    })
+}
+
+#[tauri::command]
+pub async fn mr_discussions(state: St<'_>, mr_id: i64) -> Result<Vec<ForgeDiscussion>> {
+    let (mr, project, provider) = mr_context(&state, mr_id).await?;
+    need_provider(&project, provider)?
+        .list_discussions(&project, mr.iid)
+        .await
+}
+
+#[tauri::command]
+pub async fn mr_commits(state: St<'_>, mr_id: i64) -> Result<Vec<ForgeCommit>> {
+    let (mr, project, provider) = mr_context(&state, mr_id).await?;
+    need_provider(&project, provider)?
+        .list_commits(&project, mr.iid)
+        .await
+}
+
+#[tauri::command]
+pub async fn mr_changes(state: St<'_>, mr_id: i64) -> Result<Vec<warden_core::diff::FileDiff>> {
+    let (mr, project, provider) = mr_context(&state, mr_id).await?;
+    need_provider(&project, provider)?
+        .list_changes(&project, &mr)
+        .await
+}
+
+#[tauri::command]
+pub async fn mr_pipeline(state: St<'_>, mr_id: i64) -> Result<Option<ForgePipelineDetail>> {
+    let (mr, project, provider) = mr_context(&state, mr_id).await?;
+    need_provider(&project, provider)?
+        .pipeline_detail(&project, &mr)
+        .await
+}
+
+/// Last 400 lines of a forge job log, secrets redacted.
+#[tauri::command]
+pub async fn mr_job_log(state: St<'_>, mr_id: i64, job_id: String) -> Result<String> {
+    let (_mr, project, provider) = mr_context(&state, mr_id).await?;
+    let raw = need_provider(&project, provider)?
+        .job_log(&project, &job_id)
+        .await?;
+    Ok(redact_secrets(&tail_log(&raw, 400)).0)
+}
+
+/// One write to the MR on its forge. Refused while posting is paused; every attempt is audited.
+#[tauri::command]
+pub async fn mr_action(state: St<'_>, mr_id: i64, action: MrAction) -> Result<MrPage> {
+    let (mr, project, provider) = mr_context(&state, mr_id).await?;
+    let provider = need_provider(&project, provider)?;
+    let kind = action.kind();
+    let audit = |outcome: &str, error: Option<String>| {
+        serde_json::json!({
+            "kind": "mr_action",
+            "action": kind.as_str(),
+            "mr_id": mr.id,
+            "mr_iid": mr.iid,
+            "project": project.name,
+            "outcome": outcome,
+            "error": error,
+        })
+    };
+    if state.settings().posting_paused {
+        let _ = state.db.audit(None, "post", audit("paused", None)).await;
+        return Err(WardenError::Config(
+            "Posting is paused. Resume it to change merge requests from Warden.".into(),
+        ));
+    }
+    let supported = provider.supported_actions();
+    let allowed = supported.contains(&kind);
+    if !allowed {
+        return Err(WardenError::Config(format!(
+            "{} can't do '{}' from Warden",
+            project.forge,
+            kind.as_str()
+        )));
+    }
+    match provider.apply_action(&project, &mr, &action).await {
+        Ok(()) => {
+            let _ = state.db.audit(None, "post", audit("ok", None)).await;
+        }
+        Err(e) => {
+            let _ = state
+                .db
+                .audit(None, "post", audit("error", Some(e.to_string())))
+                .await;
+            return Err(e);
+        }
+    }
+    if let Err(e) =
+        warden_core::sync::refresh_mr(&state.db, provider.as_ref(), &project, mr.iid, chrono::Utc::now())
+            .await
+    {
+        tracing::warn!(iid = mr.iid, error = %e, "refresh after MR action failed");
+    }
+    state.events.emit(AppEvent::MrsUpdated {
+        project_id: project.id,
+    });
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn(async move { st.check_your_turn().await });
+    build_page(&state, mr_id).await
 }

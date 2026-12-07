@@ -64,6 +64,17 @@ export function AdvancedPane() {
           />
         </Kv>
       </Pane>
+      <Pane title="Merge requests">
+        <Kv label="Notify me when it's my turn" hint="A notification when an MR needs your review, your approval or your fix. The dock badge counts them." htmlFor="adv-turn">
+          <Switch id="adv-turn" checked={settings.notify_your_turn} disabled={save.isPending} onCheckedChange={(v) => save.mutate({ ...settings, notify_your_turn: v })} />
+        </Kv>
+        <Kv label="Idle after" hint="An open MR with no activity this long shows its age in red on the Board and Timeline." htmlFor="adv-idle">
+          <DaysInput id="adv-idle" value={settings.idle_days} onSave={(n) => save.mutate({ ...settings, idle_days: n })} />
+        </Kv>
+        <Kv label="Stuck after" hint="An MR this long in the same stage is flagged as stuck." htmlFor="adv-stuck">
+          <DaysInput id="adv-stuck" value={settings.stuck_days} onSave={(n) => save.mutate({ ...settings, stuck_days: n })} />
+        </Kv>
+      </Pane>
       <Pane title="Updates">
         <Kv label="Check for updates on start" hint="Asks GitHub for the latest Warden release. Nothing installs without your click." htmlFor="adv-updates">
           <Switch
@@ -138,5 +149,33 @@ export function AdvancedPane() {
       </Pane>
       <PaneNote>~ is expanded to your home folder.</PaneNote>
     </PaneColumn>
+  );
+}
+
+/** Whole days, 1–90; saved on blur or Enter when changed. */
+function DaysInput({ id, value, onSave }: { id: string; value: number; onSave: (n: number) => void }) {
+  const [text, setText] = useState<string | null>(null);
+  const commit = () => {
+    if (text == null) return;
+    const n = Math.round(Number(text));
+    setText(null);
+    if (Number.isFinite(n) && n >= 1 && n <= 90 && n !== value) onSave(n);
+    else if (text.trim() !== String(value)) toast.error("Enter a number of days from 1 to 90");
+  };
+  return (
+    <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+      <Input
+        id={id}
+        type="number"
+        min={1}
+        max={90}
+        className="h-7 w-16"
+        value={text ?? String(value)}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => e.key === "Enter" && commit()}
+      />
+      days
+    </span>
   );
 }

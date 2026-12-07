@@ -10,6 +10,7 @@ import type { Finding } from "@/bindings/Finding";
 import type { FindingStatus } from "@/bindings/FindingStatus";
 import type { ForgeStatus } from "@/bindings/ForgeStatus";
 import type { Hunk } from "@/bindings/Hunk";
+import type { MrRow } from "@/bindings/MrRow";
 import type { MergeRequest } from "@/bindings/MergeRequest";
 import type { Project } from "@/bindings/Project";
 import type { ReviewRun } from "@/bindings/ReviewRun";
@@ -41,6 +42,14 @@ export const MR_WORKSPACE_DEFAULTS: Pick<
   stage: "needs_review",
   stage_since: null,
   details_synced_at: null,
+};
+
+/** Row-only workspace fields (stage info, your-turn flags) for test rows built by hand. */
+export const MR_ROW_WORKSPACE_DEFAULTS: Pick<MrRow, "stage_info" | "behind_review" | "mine" | "your_turn"> = {
+  stage_info: { stage: "needs_review", waiting_role: "nobody", waiting_on: [], blockers: [] },
+  behind_review: false,
+  mine: false,
+  your_turn: null,
 };
 
 // ---- diff builders ---------------------------------------------------------------------------
@@ -578,6 +587,9 @@ export function createSeed(now: number = Date.now()): Seed {
     data_dir: "~/Library/Application Support/Warden",
     default_mr_status: { mode: "off", request_changes_on: ["blocker", "major"] },
     check_updates: true,
+    idle_days: 3,
+    stuck_days: 7,
+    notify_your_turn: true,
   };
 
   const projects: Project[] = [

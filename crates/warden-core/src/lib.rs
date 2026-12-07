@@ -18,7 +18,8 @@ pub mod forge; // forge
 pub mod poller;
 pub mod secrets;
 pub mod stage; // forge
-pub mod sync; // forge // forge // forge
+pub mod sync; // forge
+pub mod workspace; // forge
 
 pub mod ci;
 pub mod worktree; // ci // ci

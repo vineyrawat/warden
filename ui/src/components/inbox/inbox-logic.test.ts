@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MrRow } from "@/bindings/MrRow";
-import { MR_WORKSPACE_DEFAULTS } from "@/lib/mock-data";
+import { MR_ROW_WORKSPACE_DEFAULTS, MR_WORKSPACE_DEFAULTS } from "@/lib/mock-data";
 import type { ReviewRun } from "@/bindings/ReviewRun";
 import type { RunStatus } from "@/bindings/RunStatus";
 import {
@@ -44,6 +44,7 @@ function run(status: RunStatus, started = "2026-11-25T10:00:00Z"): ReviewRun {
 function row(id: number, p: Partial<MrRow> = {}): MrRow {
   return {
     ...MR_WORKSPACE_DEFAULTS,
+    ...MR_ROW_WORKSPACE_DEFAULTS,
     id,
     project_id: 1,
     iid: id,

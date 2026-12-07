@@ -17,9 +17,9 @@ beforeEach(() => {
 });
 
 describe("mock backend: sample data", () => {
-  it("lists the five mockup MRs in the inbox order", async () => {
+  it("lists the mockup MRs (yours, then teammates') in the inbox order", async () => {
     const rows = await call<MrRow[]>("list_mrs", { projectId: null });
-    expect(rows.map((r) => r.iid)).toEqual([31, 29, 28, 27, 26]);
+    expect(rows.map((r) => r.iid)).toEqual([31, 29, 28, 27, 26, 25, 24, 23, 19]);
     const mr31 = rows[0];
     expect(mr31.project_name).toBe("entries_crm");
     expect(mr31.latest_run?.status).toBe("awaiting_approval");
@@ -32,7 +32,7 @@ describe("mock backend: sample data", () => {
 
   it("filters MRs by project", async () => {
     const rows = await call<MrRow[]>("list_mrs", { projectId: 3 });
-    expect(rows.map((r) => r.iid)).toEqual([28]);
+    expect(rows.map((r) => r.iid)).toEqual([28, 24]);
   });
 
   it("returns run detail with diff files and the f-string SQL finding", async () => {
